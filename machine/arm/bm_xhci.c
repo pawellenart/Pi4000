@@ -23,6 +23,14 @@
 #include <devicetree.h>
 #include "aga_glue.h"
 #include "bm_mouse.h"
+#ifdef AGA_PI5                                  /* Pi 500: two controllers in the RP1, pi500_xhci.h */
+#include "pi500.h"
+#ifndef DMA_BUS
+#define DMA_BUS 0x1000000000ull                 /* where the memory begins for a USB controller */
+#endif
+#else
+#define DMA_BUS 0
+#endif
 
 /* ---- small helpers ---------------------------------------------------- */
 
@@ -34,6 +42,12 @@ static void mdelay(uint32_t ms) { udelay(ms * 1000u); }
 /* registers and DMA structures are little-endian, the kernel is big-endian */
 static inline uint32_t rd(uintptr_t a) { uint32_t v = *(volatile uint32_t *)a; __asm__ volatile("dmb oshld" ::: "memory"); return __builtin_bswap32(v); }
 static inline void wr(uintptr_t a, uint32_t v) { __asm__ volatile("dmb oshst" ::: "memory"); *(volatile uint32_t *)a = __builtin_bswap32(v); __asm__ volatile("dsb oshst" ::: "memory"); }
+/* a 64 bit register, its halves given. A macro, so that the Pi 4's code stays as it was */
+#if defined(AGA_PI5) && !defined(PI500_XHCI_BOARD)   /* the DWC3 takes the address with the low half: that one last */
+#define wr64(a, lo, hi) do { wr((a) + 4, hi); wr(a, lo); } while (0)
+#else
+#define wr64(a, lo, hi) do { wr(a, lo); wr((a) + 4, hi); } while (0)
+#endif
 static inline void put(volatile uint32_t *p, uint32_t v) { *p = __builtin_bswap32(v); }
 static inline uint32_t get(volatile const uint32_t *p) { return __builtin_bswap32(*p); }
 
@@ -53,7 +67,7 @@ static void *dma_alloc(uint32_t size, uint32_t align)
     memset((void *)p, 0, size);
     return (void *)p;
 }
-static uint64_t dma_addr(const volatile void *p) { return (uint64_t)(uintptr_t)p; }
+static uint64_t dma_addr(const volatile void *p) { return (uint64_t)(uintptr_t)p + DMA_BUS; }
 
 /* ---- BCM2711 PCIe root complex ---------------------------------------- */
 
@@ -82,6 +96,7 @@ static uint64_t dma_addr(const volatile void *p) { return (uint64_t)(uintptr_t)p
 static uintptr_t rc;                         /* root complex registers (virtual) */
 static uintptr_t xhci;                       /* the VL805's BAR0 (virtual) */
 
+#ifndef AGA_PI5
 /* the root complex's registers: /scb's pcie node, translated by /scb's
    ranges, whose parent cell start_rpi64.c replaced with the virtual address */
 static uintptr_t find_rc(void)
@@ -116,10 +131,15 @@ static uintptr_t find_win(void)
     return *(uint32_t *)vp->op_value;                                /* big-endian cell, as we are */
 }
 
+#endif
+
 static void cfg_select(int bus, int dev, int fn) { wr(rc + EXT_CFG_INDEX, ((uint32_t)bus << 20) | ((uint32_t)dev << 15) | ((uint32_t)fn << 12)); }
 static uint32_t cfg_rd(int bus, uint32_t reg) { if (!bus) return rd(rc + reg); cfg_select(bus, 0, 0); return rd(rc + EXT_CFG_DATA + reg); }
 static void cfg_wr(int bus, uint32_t reg, uint32_t v) { if (!bus) { wr(rc + reg, v); return; } cfg_select(bus, 0, 0); wr(rc + EXT_CFG_DATA + reg, v); }
 
+#ifdef AGA_PI5
+#include "pi500_xhci.h"
+#else
 static int ibar_size(uint64_t size)          /* BAR / SCB size field: log2 encoded */
 {
     int l = 0;
@@ -211,6 +231,8 @@ static void vl805_notify(void)
     LOG("[XHCI] VL805: firmware notified (%d, answer %08x/%08x)\n", rc2, __builtin_bswap32(mb[1]), __builtin_bswap32(mb[4]));
 }
 
+#endif
+
 /* ---- xHCI ------------------------------------------------------------- */
 
 #define TRB_NORMAL     1
@@ -276,8 +298,7 @@ static void evt_done(void)
 {
     if (++evt.i == evt.n) { evt.i = 0; evt.cyc ^= 1; }
     uint64_t a = dma_addr(&evt.t[evt.i]);
-    wr(rt + 0x20 + 0x18, (uint32_t)a | 8u);                          /* ERDP, busy cleared */
-    wr(rt + 0x20 + 0x1c, (uint32_t)(a >> 32));
+    wr64(rt + 0x20 + 0x18, (uint32_t)a | 8u, (uint32_t)(a >> 32));   /* ERDP, busy cleared */
 }
 
 /* one endpoint we listen to */
@@ -426,6 +447,9 @@ static struct {
 static int ua_probe(struct dev *d, const uint8_t *c, uint32_t total, uint8_t cfgval, uint32_t route, int tt_slot)
 {
     if (ua.found) return 0;
+#ifdef AGA_PI5
+    if (aga_usb_audio_present) return 0;                             /* on the other controller */
+#endif
     int itf = -1, alt = 0, as = 0, ok = 0, best_itf = -1, best_alt = 0, best_ep = 0;
     uint32_t best_mps = 0, best_ival = 1, rate_ok = 0, best_rates = 0, chans = 0, bits = 0;
     uint32_t want = aga_usb_audio_rate();
@@ -834,11 +858,11 @@ static int xhci_start(void)
         dcbaa[0] = __builtin_bswap64(dma_addr(spa));
     }
     uint64_t a = dma_addr(dcbaa);
-    wr(op + 0x30, (uint32_t)a); wr(op + 0x34, (uint32_t)(a >> 32));
+    wr64(op + 0x30, (uint32_t)a, (uint32_t)(a >> 32));
     /* command ring */
     ring_init(&cmd, 64, 1);
     a = dma_addr(cmd.t) | 1u;
-    wr(op + 0x18, (uint32_t)a); wr(op + 0x1c, (uint32_t)(a >> 32));
+    wr64(op + 0x18, (uint32_t)a, (uint32_t)(a >> 32));
     /* event ring, one segment */
     ring_init(&evt, 128, 0);
     erst = dma_alloc(16, 64);
@@ -847,9 +871,9 @@ static int xhci_start(void)
     uintptr_t ir = rt + 0x20;
     wr(ir + 0x08, 1);                                                /* ERSTSZ */
     a = dma_addr(evt.t);
-    wr(ir + 0x18, (uint32_t)a); wr(ir + 0x1c, (uint32_t)(a >> 32)); /* ERDP */
+    wr64(ir + 0x18, (uint32_t)a, (uint32_t)(a >> 32));   /* ERDP */
     a = dma_addr(erst);
-    wr(ir + 0x10, (uint32_t)a); wr(ir + 0x14, (uint32_t)(a >> 32)); /* ERSTBA last */
+    wr64(ir + 0x10, (uint32_t)a, (uint32_t)(a >> 32));   /* ERSTBA last */
     wr(ir + 0x00, 0);                                                /* polled, no interrupts */
     /* run */
     wr(op, 1u);
@@ -874,6 +898,9 @@ static void scan_ports(void)
     }
 }
 
+#ifdef AGA_PI5
+#include "pi500_xhci.h"
+#else
 void bm_xhci_main(void)
 {
     /* a PCIe access that goes wrong raises an SError: on this core it stays
@@ -922,3 +949,4 @@ void bm_xhci_main(void)
         udelay(200);
     }
 }
+#endif

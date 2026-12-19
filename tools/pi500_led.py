@@ -10,7 +10,7 @@ import subprocess, sys
 
 PHASE = {1: 'reading the device tree', 2: 'looking for the picture', 3: 'text screen', 4: 'memory blocks',
          5: 'MMU set-up, before the device addresses', 6: 'choosing the HDMI port',
-         7: 'SD card, kernel move, all before the 20 seconds', 8: 'starting the cores or later'}
+         7: 'SD card, kernel move, all before USB', 8: 'starting USB', 9: 'showing keys, starting the cores or later'}
 KIND = {0x00: 'unknown instruction', 0x07: 'FP/SIMD switched off', 0x0e: 'illegal state', 0x18: 'system register refused',
         0x21: 'instruction address not mapped', 0x22: 'PC not aligned', 0x25: 'memory access', 0x26: 'stack not aligned',
         0x2f: 'SError'}
@@ -21,7 +21,7 @@ AT = ['below 1 MB', 'below 4 GB', 'other low address', 'invalid address', 'the k
       'above that']
 
 elf, g = sys.argv[1], [int(x) - 1 for x in sys.argv[2:]]
-if len(g) != 13 or not 0 <= g[0] <= 8 or not all(0 <= x <= 7 for x in g[1:]):
+if len(g) != 13 or not 0 <= g[0] <= 9 or not all(0 <= x <= 7 for x in g[1:]):
     sys.exit(__doc__)
 ec, sc, pc = g[1] * 8 + g[2], g[3] * 8 + g[4], 0
 for d in g[5:12]:

@@ -30,6 +30,7 @@
 #define PI500_P_PM          0x107d200000ul
 #define PI500_P_SD          0x1000fff000ul                /* its settings at +0x400 */
 #define PI500_P_HVS         0x107c580000ul
+#define PI500_P_PCIE        0x1000120000ul                /* the port with the RP1 */
 #define PI500_P_GPIO        0x107d517000ul                /* registers at +0xc00 */
 #endif
 
@@ -61,6 +62,9 @@ void pi500_platform_init(void);        /* the devices' addresses, instead of the
 void pi500_screen_map(void);
 void pi500_start_core(unsigned core, uintptr_t entry_phys);
 void pi500_sd_power(void);             /* before every card start: power off and on, 3.3 V */
+void pi500_usb_map(void);              /* bm_xhci.c: finds the RP1 */
+void pi500_usb_start(void);            /* ... and starts both USB controllers, once */
+void pi500_usb_show(void);             /* ... keys and mouse as text, before the Amiga runs */
 void pi500_led(int on);                /* on: started; off: all cores run */
 void pi500_putc(char c);               /* the kernel's messages, on the screen */
 void pi500_hold(void);                 /* time to read them */

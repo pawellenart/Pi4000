@@ -519,7 +519,7 @@ void secondary_boot(void)
 #endif
 #endif
 
-#if defined(FRF_VIRTUAL_AGA) && !defined(FRF_USB_HOST) && !defined(AGA_PI5)
+#if defined(FRF_VIRTUAL_AGA) && !defined(FRF_USB_HOST)
     /* Pi4000: the Pi 4 / Pi 400 - USB through PCIe and the VL805 (bm_xhci.c) */
     if (cpu_id == 1) {                       /* it waits for the 68k's start itself */
         extern void bm_xhci_main(void);

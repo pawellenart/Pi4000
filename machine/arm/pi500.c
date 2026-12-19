@@ -103,9 +103,16 @@ static void text_on(void)
 static void text_off(void) { text = 0; }
 void pi500_hold(void)
 {
-    kprintf("[PI500] *** waiting 20 seconds - please take a photo of this screen ***\n");
     phase = 8;
-    for (int i = 0; i < 20; i++) { pi500_led(i & 1); delay_ms(1000); }   /* ends with: on */
+    delay_ms(5000);                                 /* the messages so far; they are in log.txt too */
+    if (text) text_clear();
+    pi500_usb_start();
+    phase = 9;
+    kprintf("[PI500] *** 20 seconds: press some keys, move the mouse, take a photo of this screen ***\n");
+    for (int i = 0; i < 20; i++) {                  /* ends with: LED on */
+        pi500_led(i & 1);
+        for (int k = 0; k < 100; k++) { pi500_usb_show(); delay_ms(10); }
+    }
 }
 #else
 void pi500_putc(char c) { (void)c; }
@@ -309,6 +316,7 @@ void pi500_platform_init(void)
     wr(PI500_IO + 0x404040, 0x80000000u);
 #endif
     choose_screen();
+    pi500_usb_map();
     phase = 7;
 
     extern int aga_hdmi_audio_off;

@@ -9,6 +9,7 @@
 #                                     stage 1, or with pi500-amiga stage 2
 #   scripts/wsl-build.sh pi500-qemu   ... stage 1 in QEMU
 #   scripts/wsl-build.sh pi500-amiga-qemu   ... stage 2 in QEMU
+#   scripts/wsl-build.sh pi500-usb-qemu     ... stage 3, the USB driver alone
 #   scripts/wsl-build.sh test         the tests that run on the PC
 # The whole guide: docs/BUILDING.md. It works on plain Ubuntu as well.
 #
@@ -96,6 +97,9 @@ case "${1:-all}" in
         cp "$DST/work/build/kernel-pi500.img" "$DST/work/build/bcm2712-rpi-500.dtb" "$SRC/work/build/"
         echo "In the Windows checkout: work/out/Pi500-test.img"
         ;;
+    pi500-usb-qemu)
+        sync_tree; bash "$DST/scripts/test-pi500-usb-qemu.sh" "$SRC/work/out"
+        ;;
     pi500-amiga)
         sync_tree; kernels 500
         bash "$DST/scripts/setup.sh"
@@ -114,5 +118,5 @@ case "${1:-all}" in
     pi500-qemu)
         sync_tree; mkdir -p "$SRC/work/out"
         bash "$DST/scripts/test-pi500-qemu.sh" "$SRC/work/out/pi500-qemu.ppm" ;;
-    *) sed -n '3,12p' "$0"; exit 1 ;;
+    *) sed -n '3,13p' "$0"; exit 1 ;;
 esac
