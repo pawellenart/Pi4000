@@ -2,6 +2,12 @@
 
 Newest version at the top. Each section can be copied as it is into the text of a release.
 
+## Not released yet
+
+- **Guides:** setting up and running ([SETUP.md](SETUP.md)), building on Windows with WSL and on Linux ([BUILDING.md](BUILDING.md)), and the requirements for the Raspberry Pi 500 ([PI500.md](PI500.md)), which is not supported yet. The README now says that a Kickstart must also be chosen in the menu.
+
+- **Building:** works with Ubuntu 26.04, and from a Windows checkout with `scripts/wsl-build.sh`. `scripts/run-host-tests.sh` runs the PC tests. Nothing changes in the emulation.
+
 ## v1.38
 
 - **Starting a system from a folder works (issue #4):** Workbench 3.1 and OS 3.9 in a folder of `amiga/hdd` stopped at the first command called through an assign: "C:SetPatch" or "C:Version not found", and the assigns seemed gone. AmigaDOS sends such a name in full ("C:SetPatch") together with the lock of the assigned directory (here C). Pi4000 went to the folder's top for every name with a colon and looked for `SetPatch` there. Now the part before the colon is skipped and the rest counts from the lock DOS sent; only a name that starts with a colon (":S/Startup-Sequence") or comes without a lock (a volume or device name) starts at the top. Found with a log from a Workbench 3.1 folder. The fix of v1.32 for this ("every lock knows its volume") was not the cause.

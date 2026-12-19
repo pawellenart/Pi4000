@@ -12,7 +12,10 @@
 #
 # Verwendung:
 #   build-initramfs.sh ROM [ADF]
-#   build-initramfs.sh                  # nutzt work/amiga/rom/kick31.rom
+#   build-initramfs.sh                  # nutzt AROS aus image/roms
+#
+# make-image.sh ruft dieses Skript selbst ohne Argument auf (= AROS) und
+# überschreibt dabei work/build/initramfs.
 #
 # Ausgabe: work/build/initramfs (wird von image/config.txt als initramfs geladen)
 #

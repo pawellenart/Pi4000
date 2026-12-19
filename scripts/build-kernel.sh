@@ -4,13 +4,12 @@
 # Baut das Emu68-AGA-STORM Kernel-Image (Emu68.img) aus dem Quellcode
 # in machine/ und legt die Ausgabe in work/build/Emu68.img ab.
 #
-# Voraussetzungen:
-#   - aarch64-linux-gnu-gcc (AArch64 Cross-Compiler)
-#   - cmake >= 3.13
-#   - make
+# Voraussetzungen: siehe docs/BUILDING.md (GCC 13 für AArch64, cmake, make,
+# python3, dtc). Unter Windows: scripts/wsl-build.sh.
 #
 # Verwendung:
-#   scripts/build-kernel.sh [DEBUG]
+#   scripts/build-kernel.sh              # beide Kernel (Pi 3 und Pi 4)
+#   PI=4 scripts/build-kernel.sh         # nur einer: 3 oder 4
 #   DEBUG=1 scripts/build-kernel.sh
 
 set -euo pipefail
@@ -57,14 +56,21 @@ if [[ "$PI" == "3" ]]; then
     USB_OPTS="-DFRF_USB_HOST=ON -DFRF_USB_NATIVE_DWC2=ON -DFRF_USB_TINYUSB=ON -DFRF_TINYUSB_MSC_WRITE=ON"
 else
     AGA_PI3=OFF; DIST=OFF
-    # Pi 4: USB-A hängt am VL805 (xHCI über PCIe) — dafür gibt es noch keinen
-    # Treiber. Der Kernel bootet, USB-Eingabe fehlt.
+    # Pi 4: USB-A hängt am VL805 (xHCI über PCIe) — eigener Treiber in
+    # machine/arm/bm_xhci.c, der nur ohne FRF_USB_HOST mitgebaut wird.
     USB_OPTS="-DFRF_USB_HOST=OFF -DFRF_USB_NATIVE_DWC2=OFF -DFRF_USB_TINYUSB=OFF -DFRF_TINYUSB_MSC_WRITE=OFF"
 fi
 echo "  Ziel   : Raspberry Pi $PI (AGA_PI3=$AGA_PI3)"
 mkdir -p "$CMAKE_BUILD"
 
-# CMake konfigurieren — Optionen wie docs/BUILD_1.123-1P.md.
+# Ubuntus glibc-Header für AArch64 kennen nur Little Endian; der Kernel ist
+# Big Endian. Die fehlende Datei listet nur nicht vorhandene libc-Funktionen:
+# leer genügt.
+mkdir -p "$BUILD_DIR/be-include/gnu"
+echo '/* big-endian AArch64: nothing listed */' > "$BUILD_DIR/be-include/gnu/stubs-lp64_be.h"
+export CPATH="$BUILD_DIR/be-include${CPATH:+:$CPATH}"
+
+# CMake konfigurieren.
 # AGA_PI3=ON: Pi-3-Kernel (VideoCore IV). AGA_PI3=OFF: Pi-4-Kernel.
 # Beide nacheinander: PI=3 scripts/build-kernel.sh && PI=4 scripts/build-kernel.sh
 # AGA_PISTORM    = virtueller AGA-Chipsatz (Emu68-AGA-STORM)

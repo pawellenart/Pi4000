@@ -11,6 +11,9 @@
 > to **720p** or **1080p**, then **Save** – the Pi restarts and runs at 50 Hz
 > from then on.
 
+> **AROS starts although your Kickstart is on the card?** Copying the ROM is not
+> enough: choose it in **F11 → System → Kickstart**, then **Save**.
+
 > **The SD card is prepared the first time it goes into the Pi.** The image
 > holds only the small boot partition. On the first start Pi4000 makes the data
 > partition **PI4000** (exFAT) on the rest of the card, as large as the card
@@ -96,7 +99,18 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
   then a window tells you when the power may go off
 - On the very first start a welcome window with the folders for your own files
 
+## Documentation
+
+| Guide | For |
+|---|---|
+| [Setting up and running](docs/SETUP.md) | Writing the card, Kickstart, floppies, hard disks, Workbench, troubleshooting |
+| [Building](docs/BUILDING.md) | Making the image yourself, on Windows (WSL) or Linux |
+| [Raspberry Pi 500](docs/PI500.md) | Requirements and progress; **not supported yet** |
+| [Known issues](KNOWN_ISSUES.md) | What does not work, or only partly |
+
 ## Quick start
+
+The short version of [docs/SETUP.md](docs/SETUP.md):
 
 1. Write the image (`Pi4000v….img.xz`) to an SD card with the Raspberry Pi
    Imager or balenaEtcher.
@@ -116,8 +130,11 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
 
    With WLAN this also works without taking the card out: over the network
    share or the file page in the browser.
-4. Card back into the Pi. Insert a floppy with **F12**, set up everything else
-   with **F11**.
+4. Card back into the Pi. **Choose your Kickstart: F11 → System → Kickstart,
+   then Save.** Until then the free AROS keeps starting. The Pi restarts with it.
+5. Insert a floppy with **F12**, or choose a hard disk in **F11 → Drives → DH0**
+   and **Save**.
+6. To switch off: **F11 → Power off**, then wait for the message.
 
 No Kickstart ROMs, no AmigaOS and no games are included.
 
@@ -198,7 +215,7 @@ Below them, the actions:
 
 ![F12 floppy menu](docs/images/menu-f12.png)
 
-Left/Right chooses **DF0**, **DF1** or **RESET**, Up/Down the image, Enter
+Left/Right chooses **DF0** to **DF3** or **RESET**, Up/Down the image, Enter
 inserts it or opens a folder, Backspace goes one folder up. When saving (F11)
 Pi4000 remembers what is in the drives.
 
@@ -210,13 +227,16 @@ these entries:
 
 | Entry | Meaning |
 |---|---|
-| `kickstart_rom_file` | File in `amiga/rom` (`kick31`, `kick13` … or the full name; also WinUAE paths like `C:\…\kick40068.A1200`). Empty = Kickstart 3.1, `:AROS` = AROS |
+| `kickstart_rom_file` | File in `amiga/rom` (`kick31`, `kick13` … or the full name; also WinUAE paths like `C:\…\kick40068.A1200`). `:AROS` = AROS (as shipped), empty = the first Kickstart 3.1 in the folder, `:BUILTIN` = the built-in ROM. Not found = AROS. Details: [docs/SETUP.md](docs/SETUP.md#3-kickstart) |
 | `chipset` | `aga` or `ecs` (`ocs`, `ecs_agnus`, `ecs_denise` run as ECS) |
 | `ntsc` | `false` = PAL (50 Hz), `true` = NTSC (60 Hz) |
 | `chipmem_size` | `1` = 512 KB, `2` = 1 MB, `4` = 2 MB |
 | `bogomem_size` | Slow RAM is added to the Chip RAM |
-| `z3mem_size` | Zorro III Fast RAM in MB (0, 16, 32, 64, 128); `fastmem_size` is mapped onto it |
-| `floppy0`, `floppy1` | Floppy inserted at the start |
+| `z3mem_size`, `fastmem_size` | Not used: Fast RAM is always the maximum |
+| `nr_floppies` | Number of floppy drives, 1 to 4 (default 4) |
+| `floppy0` … `floppy3` | Floppy inserted at the start |
+| `hardfile2` | Hard disk image, for example `rw,DH0:amiga/hdf/Work.hdf,0,0,0,512,0,,uae0`. Set it in F11 → Drives |
+| `filesystem2` | Folder as a hard disk, for example `rw,DH0:Work:amiga/hdd/Work,0`. The last number is the boot priority |
 | `bm_*` | Display settings (written when saving) |
 
 The CPU is always Emu68's 68040 JIT; `cpu_*` entries are ignored. All other
@@ -251,6 +271,7 @@ default applies.
 - **Raspberry Pi 4 / 400** – their own kernel (chosen automatically): SD card,
   USB keyboard and mouse, Bluetooth controllers, WLAN, HDMI sound and USB sound
   cards; USB gamepads and USB sticks are not tested there yet
+- **Raspberry Pi 500** – not supported yet, see [docs/PI500.md](docs/PI500.md)
 
 ## Status
 
@@ -261,15 +282,18 @@ Pi4000 is in development. Known limitations are listed in
 
 ## Building it yourself
 
-You need an AArch64 cross compiler (`aarch64-linux-gnu-gcc`), `cmake`,
-`mtools`, `parted` and `dosfstools`.
+On Windows with WSL (Ubuntu), from PowerShell in the source folder:
 
-```sh
-PI=3 scripts/build-kernel.sh                         # kernel for Pi 3 / Zero 2 W
-PI=4 scripts/build-kernel.sh                         # kernel for Pi 4 / 400
-scripts/build-initramfs.sh work/amiga/rom/kick31.rom # built-in default ROM
-scripts/make-image.sh                                # SD image into work/out/
+```powershell
+wsl -d Ubuntu -- bash scripts/wsl-build.sh setup
 ```
+```powershell
+wsl -d Ubuntu -- bash scripts/wsl-build.sh image
+```
+
+The first command installs the tools, once. The second one builds both kernels
+and the SD image into `work/out/`. Linux, single steps, options, tests and
+troubleshooting: [docs/BUILDING.md](docs/BUILDING.md).
 
 The default configuration is in `image/config/A4000.uae`; when building it is
 also embedded into the kernel (`scripts/gen-default-cfg.py`), the version number

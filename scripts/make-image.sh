@@ -10,13 +10,16 @@
 # und schreibt sie und gibt dem Amiga ADFs (und künftig HDFs / Ordner) weiter.
 #
 # Verwendung:
-#   scripts/make-image.sh                    # Standard: 2 GB
+#   scripts/make-image.sh                    # Standard: 256 MB, nur die Boot-Partition
 #   SIZE_MB=4096 scripts/make-image.sh       # 4 GB Image
 #   SIZE_MB=8192 scripts/make-image.sh       # 8 GB Image
-#   SIZE_MB=0    scripts/make-image.sh       # Boot-only (keine Data/HDD-Partitionen)
+#   EXFAT_MB=512 scripts/make-image.sh       # Testimage mit fertiger exFAT-Datenpartition
+#   EXFAT_MB=512 WITH_LOG=1 scripts/make-image.sh   # ... und eingeschaltetem Protokoll
 #
-# Benötigt (als root oder mit sudo): parted, mtools, mkfs.fat, losetup
-#   sudo apt install parted mtools dosfstools
+# Das eingebaute ROM ist immer AROS: das initramfs wird hier neu gebaut. Ein
+# anderes nur über INITRAMFS=/pfad/datei (docs/BUILDING.md).
+#
+# Benötigt (ohne root): parted, mtools, dosfstools; für EXFAT_MB exfatprogs, gcc
 
 set -euo pipefail
 
@@ -332,6 +335,7 @@ echo "   Linux : sudo dd if=$IMG of=/dev/sdX bs=4M status=progress"
 echo "   macOS : sudo dd if=$IMG of=/dev/rdiskN bs=4m"
 echo "   Windows: balenaEtcher"
 echo ""
-echo " ROMs ablegen:  Laufwerk PI4000 → amiga/rom/ (z. B. kick31.rom), sonst startet AROS"
+echo " ROMs ablegen:  Laufwerk PI4000 → amiga/rom/ (z. B. kick31.rom),"
+echo "                dann F11 → System → Kickstart wählen und Save (sonst startet AROS)"
 echo " ADFs ablegen:  Laufwerk PI4000 → amiga/adf/*.adf"
 echo " Tasten:        F11 Einstellungen, F12 Disketten"

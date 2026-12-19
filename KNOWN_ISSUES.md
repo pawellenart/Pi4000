@@ -12,13 +12,13 @@
 - **WLAN (since v1.28, new):** only WPA2-Personal (password) and open networks,
   no pure WPA3 and no WPA2-Enterprise. The Pi 3B uses the 2.4 GHz band only.
   Hidden networks do not appear in the list. The password is stored in plain
-  text in `amiga/sys/wlan.txt`. If several devices send the same network name
+  text in `amiga/dat/wlan.txt`. If several devices send the same network name
   (router and repeater), Pi4000 joins the strongest one. Through the file page
   only files in `amiga/rom`, `adf`, `hdf`, `hdd` and `config` can be added,
   changed and deleted; a mounted HDF and an inserted floppy are locked. An
   interrupted upload leaves an incomplete file. Not much tested yet.
 - **Network share (since v1.28, new):** SMB 2.1 with sign-in (any user name,
-  password `amiga`, changeable with `smb_password=` in `amiga/sys/wlan.txt`).
+  password `amiga`, changeable with `smb_password=` in `amiga/dat/wlan.txt`).
   Windows 11 demands the sign-in, "guest" does not work there. No SMB 1, no
   encryption of the transfer – only use it in your own home network. Explorer
   does not refresh the view by itself when something changes on the card
@@ -80,5 +80,5 @@
   then it is right except for that gap.
 - **Menu language:** English out of the box; German can be chosen in F11 →
   Menu → Language. Cards set up with an older version keep the language saved
-  in `amiga/sys/bm-amiga.ini`. Pi4000's own log and the internal messages stay
+  in `amiga/dat/bm-amiga.ini`. Pi4000's own log and the internal messages stay
   mixed English/German.

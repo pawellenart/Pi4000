@@ -22,6 +22,10 @@ A successful build or a test on a PC does not prove that a change works on the
 Raspberry Pi. Changes to USB, timing, reset, HDMI/picture, SD card or chipset
 emulation should be tested on real hardware where possible.
 
+How to build an image and run the PC tests: [docs/BUILDING.md](docs/BUILDING.md).
+Work on the Raspberry Pi 500 is planned and logged in
+[docs/PI500.md](docs/PI500.md).
+
 Please keep pull requests small and to one topic, and state:
 
 - the base commit;
