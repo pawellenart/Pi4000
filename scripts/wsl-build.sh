@@ -90,7 +90,7 @@ case "${1:-all}" in
         bash "$DST/scripts/build-pi500.sh"
         mkdir -p "$SRC/work/out" "$SRC/work/build"
         cp --sparse=always "$DST/work/out/Pi500-test.img" "$SRC/work/out/"
-        cp "$DST/work/build/kernel-pi500.img" "$SRC/work/build/"
+        cp "$DST/work/build/kernel-pi500.img" "$DST/work/build/bcm2712-rpi-500.dtb" "$SRC/work/build/"
         echo "In the Windows checkout: work/out/Pi500-test.img"
         ;;
     pi500-qemu)

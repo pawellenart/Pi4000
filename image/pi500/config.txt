@@ -5,6 +5,10 @@ kernel=kernel-pi500.img
 # no check for a Linux device tree: this is not Linux
 os_check=0
 
+# the firmware sets up a picture and names it in the device tree
+max_framebuffers=2
+framebuffer_depth=16
+
 # text on the 40-pin header, GPIO 14/15, 115200 baud; the RP1 chip stays as
 # the firmware set it up
 enable_uart=1

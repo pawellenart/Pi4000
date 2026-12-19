@@ -77,7 +77,7 @@ entry:  msr     DAIFSet, #15
         bic     w2, w2, #(1 << LED_BIT)
         str     w2, [x1, #8]
         ldr     w2, [x1, #4]
-        bic     w2, w2, #(1 << LED_BIT)
+        orr     w2, w2, #(1 << LED_BIT)
         str     w2, [x1, #4]
 #endif
         mrs     x9, ID_AA64MMFR0_EL1    /* BigEnd: can EL1 run big endian? */

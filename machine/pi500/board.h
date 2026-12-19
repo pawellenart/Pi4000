@@ -33,7 +33,8 @@
 #else
 
 #define SOC(x)          (0x1000000000 + (x))
-#define RP1(x)          (0x1f00000000 + (x))
+#define RP1(x)          (rp1_base + (x))  /* main.c finds it: the firmware decides */
+#define RP1_LINUX_BASE  0x1f00000000      /* where Linux puts it, and older firmware */
 #define MBOX_BASE       SOC(0x7c013880)
 #define SYSTIMER_BASE   SOC(0x7c003000)
 #define HVS_BASE        SOC(0x7c580000)
@@ -41,7 +42,9 @@
 #define STEPPING_REG    SOC(0x01504004)
 #define SDHCI_BASE      SOC(0x00fff000)
 #define GPIO_AON_BASE   SOC(0x7d517c00)   /* +4 data, +8 direction (1 = input) */
-#define LED_BIT         9                 /* activity LED, on when low */
+#define LED_BIT         9                 /* the LED, lit when high: the device tree says low,
+                                             the real Pi 500 shows the opposite */
+#define RP1_PCIE        SOC(0x00120000)   /* the PCIe port the RP1 is on */
 #define RP1_ID_REG      RP1(0)
 #define RP1_ID          0x20001927
 #define UART_BASE       RP1(0x30000)      /* GPIO 14/15, pins 8 and 10 */

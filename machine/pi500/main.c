@@ -14,7 +14,7 @@
 #include <stdint.h>
 #include "board.h"
 
-#define VERSION "stage 1, test 1"
+#define VERSION "stage 1, test 6"
 
 #define LE32(x) __builtin_bswap32(x)      /* this code is big endian, the chips are little */
 #define dsb()   __asm__ volatile("dsb sy" ::: "memory")
@@ -54,11 +54,16 @@ static int probe32(uint64_t a, uint32_t *v)
     return probe_failed ? -1 : 0;
 }
 
+#ifndef PI500_QEMU
+static uint64_t rp1_base = RP1_LINUX_BASE;
+#endif
+
 /* ---- text: kept in memory, shown on whatever works already ------------------- */
 
 static char     log_text[12000];
 static uint32_t log_len, log_serial, log_screen;
 static int      serial_ok, screen_ok, mmu_on;
+static uint32_t code_serial = 2;          /* for the LED, 1 = works */
 static uint32_t lock_word;
 
 static void lock(void)   { while (mmu_on && __atomic_exchange_n(&lock_word, 1, __ATOMIC_ACQUIRE)) __asm__ volatile("yield"); }
@@ -73,11 +78,16 @@ static void serial_putc(char c)
 }
 
 static uint64_t fb;
-static uint32_t fb_w, fb_h, fb_pitch, scale, text_rows, cur_x, cur_y;
+static uint32_t fb_w, fb_h, fb_pitch, fb_bytes, scale, text_rows, cur_x, cur_y;
+/* why there is no picture, for the LED: one number for each way to get one */
+static uint32_t code_mbox = 1, code_tree = 1, code_hvs = 1;
 
 static void px(uint32_t x, uint32_t y, uint32_t argb)
 {
-    if (x < fb_w && y < fb_h) *(volatile uint32_t *)(fb + (uint64_t)y * fb_pitch + x * 4u) = LE32(argb);
+    if (x >= fb_w || y >= fb_h) return;
+    uint64_t a = fb + (uint64_t)y * fb_pitch + x * fb_bytes;
+    if (fb_bytes == 4) *(volatile uint32_t *)a = LE32(argb);
+    else *(volatile uint16_t *)a = __builtin_bswap16((uint16_t)((argb >> 8 & 0xf800u) | (argb >> 5 & 0x07e0u) | (argb >> 3 & 0x001fu)));
 }
 static void box(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t argb)
 {
@@ -150,7 +160,7 @@ static void led(int on)
 {
 #ifndef PI500_QEMU
     uint32_t v = rd32(GPIO_AON_BASE + 4);
-    wr32(GPIO_AON_BASE + 4, on ? v & ~(1u << LED_BIT) : v | (1u << LED_BIT));
+    wr32(GPIO_AON_BASE + 4, on ? v | (1u << LED_BIT) : v & ~(1u << LED_BIT));
 #else
     (void)on;
 #endif
@@ -204,6 +214,10 @@ static void map(uint64_t pa, uint64_t size, unsigned how)
     for (uint64_t a = pa & ~(MB2 - 1); a < pa + size; a += MB2) {
         uint64_t *l2 = new_table(&mmu_l1[a >> 30]);
         uint64_t *e = &l2[(a >> 21) & 511];
+        if (*e && how == MAP_FB && !(*e & 2)) {       /* shares 2 MB with the device tree */
+            *e = 0;
+            dsb(); __asm__ volatile("tlbi vmalle1is"); dsb(); isb();
+        }
         if (*e) continue;
 #ifdef FIRMWARE_END
         if (a < FIRMWARE_END) {                       /* the first 2 MB in 4K pages */
@@ -241,6 +255,10 @@ static void memory_start(void)
 
 static int same(const char *a, const char *b, int n) { while (n && *a == *b) { if (!*a) return 1; a++; b++; n--; } return n == 0; }
 
+/* The picture the firmware has set up for the system it starts, a node
+   "framebuffer" (simple-framebuffer) below /chosen */
+static struct { uint64_t base, size; uint32_t seen, w, h, pitch; char format[12]; } tree_fb;
+
 static void device_tree(uint64_t dtb)
 {
     if (!dtb || dtb & 3) { say("%s No device tree (%lx)\n", verdict(0), dtb); return; }
@@ -250,7 +268,7 @@ static void device_tree(uint64_t dtb)
     map(dtb, h[1], MAP_RO);
     const uint32_t *p = (const uint32_t *)(dtb + h[2]), *end = (const uint32_t *)(dtb + h[1]);
     const char *names = (const char *)(dtb + h[3]), *model = "?";
-    int depth = 0, in_mem = 0;
+    int depth = 0, in_mem = 0, in_chosen = 0, in_fb = 0;
     uint64_t total = 0, top = 0;
     while (p < end && *p != 9) {
         uint32_t t = *p++;
@@ -260,8 +278,10 @@ static void device_tree(uint64_t dtb)
             while (n[l]) l++;
             p += l / 4 + 1;
             depth++;
-            if (depth == 2) in_mem = same(n, "memory", 6);
-        } else if (t == 2) { depth--; }
+            if (depth == 2) { in_mem = same(n, "memory", 6); in_chosen = same(n, "chosen", 7); in_fb = 0; }
+            if (depth == 3) in_fb = in_chosen && same(n, "framebuffer", 11);
+            if (in_fb) tree_fb.seen = 1;
+        } else if (t == 2) { if (depth == 3) in_fb = 0; depth--; }
         else if (t == 3) {
             uint32_t len = *p++;
             const char *n = names + *p++;
@@ -272,6 +292,17 @@ static void device_tree(uint64_t dtb)
                     total += s;
                     if (a + s > top) top = a + s;
                 }
+            if (in_fb && depth == 3) {
+                if (same(n, "reg", 4)) {               /* address and size, one or two cells each */
+                    if (len == 8)       { tree_fb.base = p[0]; tree_fb.size = p[1]; }
+                    else if (len >= 12) { tree_fb.base = (uint64_t)p[0] << 32 | p[1]; tree_fb.size = len == 12 ? p[2] : (uint64_t)p[2] << 32 | p[3]; }
+                }
+                if (len == 4 && same(n, "width", 6))  tree_fb.w = *p;
+                if (len == 4 && same(n, "height", 7)) tree_fb.h = *p;
+                if (len == 4 && same(n, "stride", 7)) tree_fb.pitch = *p;
+                if (same(n, "format", 7))
+                    for (uint32_t i = 0; i < len && i < sizeof tree_fb.format - 1; i++) tree_fb.format[i] = ((const char *)p)[i];
+            }
             p += (len + 3) / 4;
         }
     }
@@ -279,11 +310,37 @@ static void device_tree(uint64_t dtb)
     say("%s Memory for the ARM: %lu MB, up to %lx, device tree at %lx\n", verdict(total >= 256ull << 20), total >> 20, top, dtb);
 }
 
-/* ---- firmware mailbox, frame buffer ------------------------------------------ */
+/* ---- the picture's memory ----------------------------------------------------- */
+
+static int screen_use(uint64_t base, uint32_t w, uint32_t h, uint32_t pitch, uint32_t bytes)
+{
+    if (!base || base & 1 || w < 320 || h < 200 || w > 8192 || h > 4320 || pitch < w * bytes || pitch > 65536) return 0;
+    if (base + (uint64_t)pitch * h > 64ull << 30) return 0;
+#ifdef FIRMWARE_END
+    if (base < FIRMWARE_END || (base < (uint64_t)_end && base + (uint64_t)pitch * h > (uint64_t)_start)) return 0;
+#endif
+    fb = base; fb_w = w; fb_h = h; fb_pitch = pitch; fb_bytes = bytes;
+    map(fb, (uint64_t)pitch * h, MAP_FB);
+    return 1;
+}
+
+/* First way: the device tree names it */
+static int screen_from_tree(void)
+{
+    if (!tree_fb.seen) { say("     No frame buffer in the device tree\n"); return 0; }
+    uint32_t bytes = same(tree_fb.format, "r5g6b5", 7) ? 2 : same(tree_fb.format + 1, "8r8g8b8", 8) ? 4 : 0;
+    say("     Device tree: frame buffer at %lx, %lu KB, %ux%u, %u bytes a line, %s\n", tree_fb.base, tree_fb.size >> 10,
+        tree_fb.w, tree_fb.h, tree_fb.pitch, tree_fb.format);
+    if (bytes && screen_use(tree_fb.base, tree_fb.w, tree_fb.h, tree_fb.pitch, bytes)) return 1;
+    code_tree = 2;
+    return 0;
+}
+
+/* ---- firmware mailbox ---------------------------------------------------------- */
 
 #ifndef PI500_QEMU
 static uint32_t mbuf[64] __attribute__((aligned(64)));
-static uint32_t bus_alias;
+static uint32_t bus_alias, mbox_code;      /* mbox_code: the answer as it came */
 
 static void cache_op(int invalidate)
 {
@@ -294,16 +351,24 @@ static void cache_op(int invalidate)
 static int mbox_once(void)
 {
     uint32_t msg = (uint32_t)(uint64_t)mbuf | bus_alias | 8;
-    uint64_t t = ticks(), n = usec(1000000);
+    uint64_t t = ticks(), n = usec(3000000);
     cache_op(0);
+    while (!(rd32(MBOX_BASE + 0x18) & 0x40000000u)) {  /* a late answer to an earlier request */
+        (void)rd32(MBOX_BASE);
+        if (ticks() - t > n) return -1;
+    }
     while (rd32(MBOX_BASE + 0x38) & 0x80000000u) if (ticks() - t > n) return -1;
     wr32(MBOX_BASE + 0x20, msg);
     for (;;) {
         while (rd32(MBOX_BASE + 0x18) & 0x40000000u) if (ticks() - t > n) return -2;
         if (rd32(MBOX_BASE) == msg) break;
+        if (ticks() - t > n) return -2;
     }
     cache_op(1);
-    return LE32(mbuf[1]) == 0x80000000u ? 0 : -3;
+    /* 0x80000001, "partly failed", is usual on the Pi 5 family although the
+       tags are answered: 1, and the caller looks at the values */
+    uint32_t code = mbox_code = LE32(mbuf[1]);
+    return code == 0x80000000u ? 0 : code == 0x80000001u ? 1 : -3;
 }
 /* one property: the answer's words come back in v[] */
 static int prop(uint32_t tag, uint32_t *v, unsigned words)
@@ -312,8 +377,8 @@ static int prop(uint32_t tag, uint32_t *v, unsigned words)
     for (unsigned i = 0; i < words; i++) mbuf[5 + i] = LE32(v[i]);
     mbuf[5 + words] = 0;
     int rc = mbox_once();
-    if (!rc && !(LE32(mbuf[4]) & 0x80000000u)) rc = -4;
-    if (!rc) for (unsigned i = 0; i < words; i++) v[i] = LE32(mbuf[5 + i]);
+    if (rc >= 0 && !(LE32(mbuf[4]) & 0x80000000u)) rc = -4;
+    if (rc >= 0) for (unsigned i = 0; i < words; i++) v[i] = LE32(mbuf[5 + i]);
     return rc;
 }
 
@@ -321,56 +386,100 @@ static void firmware(void)
 {
     uint32_t fw[1] = { 0 }, rev[1] = { 0 }, arm[2] = { 3, 0 }, temp[2] = { 0, 0 };
     int rc = prop(1, fw, 1);
-    if (rc) { bus_alias = 0xc0000000u; rc = prop(1, fw, 1); }     /* as on older models */
-    say("%s Mailbox: answer %d, firmware %08x, bus address +%x\n", verdict(rc == 0), rc, fw[0], bus_alias);
-    if (rc) return;
+    if (rc < 0) { bus_alias = 0xc0000000u; rc = prop(1, fw, 1); }     /* as on older models */
+    say("%s Mailbox: answer %d, firmware %08x, bus address +%x\n", verdict(rc >= 0), rc, fw[0], bus_alias);
+    if (rc < 0) return;
+    code_mbox = 2;
     prop(0x10002, rev, 1);
     prop(0x30047, arm, 2);
     prop(0x30006, temp, 2);
     say("     Board revision %08x, ARM %u MHz, %u C\n", rev[0], arm[1] / 1000000u, temp[1] / 1000u);
 }
 
-static void screen_start(void)
+/* One request for a frame buffer, the tags in the order Circle uses. The
+   depth in the answer is not reliable (32 claimed, 16 given): the length of a
+   line tells. */
+static int screen_try(uint32_t w, uint32_t h, uint32_t depth)
 {
-    uint32_t dim[2] = { 0, 0 };
-    int rc = prop(0x40003, dim, 2);
-    uint32_t w = dim[0], h = dim[1];
-    say("     Display size from the firmware: %ux%u (%d)\n", w, h, rc);
-    if (w < 640 || w > 4096 || h < 400 || h > 2304) { w = 1280; h = 720; }
-    static const uint32_t req[] = {
-        0x48003, 8, 0, 0,   0x48004, 8, 0, 0,   0x48005, 4, 32,   0x48006, 4, 0,
+    const uint32_t req[] = {
+        0x48003, 8, w, h,   0x48004, 8, w, h,   0x48005, 4, depth,   0x48009, 8, 0, 0,
         0x40001, 8, 4096, 0,   0x40008, 4, 0,
     };
-    unsigned n = 2, at_phys = 0, at_virt = 0, at_depth = 0, at_buf = 0, at_pitch = 0;
+    enum { AT_VIRT = 10, AT_DEPTH = 15, AT_BUF = 24, AT_PITCH = 29 };   /* words in mbuf */
+    unsigned n = 2;
     for (unsigned i = 0; i < sizeof req / 4; ) {
         uint32_t tag = req[i++], len = req[i++];
         mbuf[n++] = LE32(tag); mbuf[n++] = LE32(len); mbuf[n++] = 0;
-        if (tag == 0x48003) at_phys = n;
-        if (tag == 0x48004) at_virt = n;
-        if (tag == 0x48005) at_depth = n;
-        if (tag == 0x40001) at_buf = n;
-        if (tag == 0x40008) at_pitch = n;
         for (unsigned k = 0; k < len / 4; k++) mbuf[n++] = LE32(req[i++]);
     }
-    mbuf[at_phys] = mbuf[at_virt] = LE32(w); mbuf[at_phys + 1] = mbuf[at_virt + 1] = LE32(h);
     mbuf[n++] = 0;
     mbuf[0] = LE32(n * 4); mbuf[1] = 0;
-    rc = mbox_once();
-    fb_w = LE32(mbuf[at_virt]); fb_h = LE32(mbuf[at_virt + 1]);
-    uint32_t depth = LE32(mbuf[at_depth]), size = LE32(mbuf[at_buf + 1]);
-    fb = LE32(mbuf[at_buf]) & 0x3fffffffu;
-    fb_pitch = LE32(mbuf[at_pitch]);
-    int ok = !rc && fb && depth == 32 && fb_pitch >= fb_w * 4u && size >= fb_pitch * fb_h;
-    say("%s Frame buffer %ux%u, %u bit, %u bytes a line, at %lx, %u KB (%d)\n", verdict(ok), fb_w, fb_h, depth, fb_pitch, fb, size / 1024u, rc);
-    if (!ok) return;
-    map(fb, size, MAP_FB);
-    screen_ok = 1;
+    mbox_code = 0;
+    int rc = mbox_once();
+    uint32_t vw = LE32(mbuf[AT_VIRT]), vh = LE32(mbuf[AT_VIRT + 1]), pitch = LE32(mbuf[AT_PITCH]);
+    uint32_t addr = LE32(mbuf[AT_BUF]), size = LE32(mbuf[AT_BUF + 1]);
+    say("     Asked %ux%u, %u bit: answer %d (%08x), %ux%u, %u bit, %u bytes a line, at %x, %u KB\n", w, h, depth, rc, mbox_code,
+        vw, vh, LE32(mbuf[AT_DEPTH]), pitch, addr, size / 1024u);
+    if (rc == -1 || rc == -2)        { code_mbox = 2; return 0; }     /* no answer in time */
+    if (rc < 0)                      { code_mbox = 3; return 0; }     /* refused */
+    if (addr == 0 || addr == 4096)   { code_mbox = 4; return 0; }     /* no address */
+    if (addr >= 0xc0000000u) addr &= 0x3fffffffu;                     /* older models' bus address */
+    if (screen_use(addr, vw, vh, pitch, vw && pitch >= vw * 4u ? 4 : 2)) return 1;
+    code_mbox = 5;                                                    /* numbers that make no sense */
+    return 0;
+}
+
+/* Third way: the display chip itself. Its list for the running picture tells
+   where the memory is. Read only. Layout as vc4_plane.c (vc6_plane_mode_set)
+   writes it, registers of stepping D0. */
+static int screen_from_hvs(void)
+{
+    uint32_t v = 0;
+    if (probe32(HVS_BASE, &v) || (v & 0xff) != 0x54) { say("     HVS: version %08x\n", v); return 0; }
+    code_hvs = 2;                                     /* it answers */
+    for (unsigned ch = 0; ch < 3; ch++) {
+        uint64_t reg = HVS_BASE + 0x100 + ch * 0x40;
+        uint32_t ctrl = rd32(reg), head = rd32(reg + 0x1c) & 0xfff, d[10];
+        if (!(ctrl & 0x80000000u)) continue;
+        code_hvs = 3;                                 /* an output runs, but no usable list */
+        say("     HVS channel %u: control %08x, list at %u, next %u\n", ch, ctrl, head, rd32(reg + 0x10) & 0xfff);
+        for (unsigned tries = 0; tries < 8 && head + 10 < 0x1000; tries++) {
+            for (unsigned i = 0; i < 10; i++) d[i] = rd32(HVS_BASE + 0x4000 + (head + i) * 4ull);
+            if (d[0] & 0x80000000u || !(d[0] & 0x40000000u)) break;   /* end, or not valid */
+            say("     List: %08x %08x %08x %08x %08x %08x %08x %08x %08x\n", d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8]);
+            unsigned k = d[0] & 1u << 15 ? 3 : 4;     /* scaled: one word more */
+            uint32_t w = (d[k] & 0x1fff) + 1, h = (d[k] >> 16 & 0x1fff) + 1, f = d[0] & 31;
+            uint64_t base = (uint64_t)(d[k + 2] & 0xff) << 32 | d[k + 3];
+            if (!(d[0] >> 20 & 7) && (f == 4 || f == 7) && screen_use(base, w, h, d[k + 4] & 0x1ffff, f == 4 ? 2 : 4)) return 1;
+            unsigned next = d[0] >> 24 & 63;
+            if (!next) break;
+            head += next;
+        }
+    }
+    return 0;
+}
+
+static void screen_start(void)
+{
+    const char *screen_source = "none";
+    if (screen_from_tree()) { screen_ok = 1; screen_source = "device tree"; }
+    if (!screen_ok && code_mbox > 1) {
+        uint32_t dim[2] = { 0, 0 };
+        int rc = prop(0x40003, dim, 2);
+        say("     Display size from the firmware: %ux%u (%d)\n", dim[0], dim[1], rc);
+        static const uint16_t size[][2] = { { 1920, 1080 }, { 1280, 720 }, { 640, 480 } };   /* all it knows */
+        for (unsigned i = 0; i < 3 && !screen_ok; i++) screen_ok = screen_try(size[i][0], size[i][1], 16);
+        if (screen_ok) screen_source = "mailbox";
+    }
+    if (!screen_ok && screen_from_hvs()) { screen_ok = 1; screen_source = "display list"; }
+    say("%s Frame buffer from: %s, at %lx, %ux%u, %u bit\n", verdict(screen_ok), screen_source, fb, fb_w, fb_h, fb_bytes * 8u);
 }
 #else
 static void firmware(void) { say("     Mailbox: not in QEMU\n"); }
 static void screen_start(void)
 {
-    fb = QEMU_FB; fb_w = 1280; fb_h = 720; fb_pitch = fb_w * 4;
+    if (screen_from_tree()) { screen_ok = 1; return; }
+    fb = QEMU_FB; fb_w = 1280; fb_h = 720; fb_pitch = fb_w * 4; fb_bytes = 4;
     map(fb, fb_pitch * fb_h, MAP_FB);
     screen_ok = 1;
 }
@@ -385,6 +494,7 @@ static void test_picture(void)
     scale = fb_h / 540u ? fb_h / 540u : 1;
     uint32_t y = fb_h - fb_h / 6, h = fb_h / 10;
     text_rows = (y - 12 * scale) / (9 * scale);
+    cur_x = cur_y = log_screen = 0;                   /* all lines from the first one */
     box(0, 0, fb_w, fb_h, 0xff000000u);
     for (uint32_t i = 0; i < 8; i++) box(i * fb_w / 8, y, fb_w / 8 + 1, h, bar[i]);
     for (uint32_t i = 0; i < 32; i++) box(i * fb_w / 32, y + h, fb_w / 32 + 1, fb_h - y - h, 0xff000000u | (i * 255 / 31) * 0x010101u);
@@ -393,28 +503,75 @@ static void test_picture(void)
     dsb();
 }
 
+/* ---- the RP1 behind its PCIe port: why does it not answer? ----------------------- */
+
+#ifndef PI500_QEMU
+/* Where the CPU sees the RP1 depends on the bootloader: 0x1f00000000 in older
+   ones and in Linux, 0x1c00000000 in newer ones (found on a Pi 500, bootloader
+   of 2026-12-02). The windows of its PCIe port tell. Only reads. */
+static int rp1_find(void)
+{
+    uint32_t v = 0;
+    if (probe32(RP1_PCIE + 0x4068, &v) || (v & 0x30) != 0x30) return 0;      /* no link */
+    for (unsigned w = 0; w < 4; w++) {
+        uint32_t bl = rd32(RP1_PCIE + 0x4070 + w * 4);
+        uint64_t cpu = (uint64_t)(rd32(RP1_PCIE + 0x4080 + w * 8) & 0xff) << 32 | (uint64_t)(bl & 0xfff0) << 16;
+        uint64_t end = (uint64_t)(rd32(RP1_PCIE + 0x4084 + w * 8) & 0xff) << 32 | (bl & 0xfff00000u) | 0xfffffu;
+        if (cpu < 1ull << 30 || end <= cpu || cpu >> 30 > 511) continue;     /* not in use */
+        say("     PCIe window %u: %lx-%lx, to PCIe %08x%08x\n", w, cpu, end,
+            rd32(RP1_PCIE + 0x4010 + w * 8), rd32(RP1_PCIE + 0x400c + w * 8));
+        if (!mmu_l1[cpu >> 30]) { mmu_l1[cpu >> 30] = cpu >> 30 << 30 | attr(MAP_IO) | 1; dsb(); isb(); }
+        for (uint64_t a = cpu; a < end && a < cpu + (64ull << 20); a += 4ull << 20)
+            if (!probe32(a, &v) && v == RP1_ID) { rp1_base = a; return 1; }
+    }
+    return 0;
+}
+
+static void rp1_details(void)
+{
+    uint32_t v = 0, id = 0, plat = 0, bar[3] = { 0, 0, 0 };
+    int a = probe32(RP1_ID_REG, &id), b = probe32(RP1_ID_REG + 4, &plat);
+    say("     RP1 window: %08x (%d) %08x (%d)\n", id, a, plat, b);
+    if (probe32(RP1_PCIE + 0x4068, &v)) { say("     RP1's PCIe port does not answer\n"); return; }
+    say("     PCIe port: status %08x, link %s, control %08x\n", v, (v & 0x30) == 0x30 ? "up" : "DOWN", rd32(RP1_PCIE + 0x4064));
+    say("     Window: to PCIe %08x%08x, base/limit %08x, high %02x/%02x\n", rd32(RP1_PCIE + 0x4010), rd32(RP1_PCIE + 0x400c),
+        rd32(RP1_PCIE + 0x4070), rd32(RP1_PCIE + 0x4080), rd32(RP1_PCIE + 0x4084));
+    if ((v & 0x30) != 0x30) return;                   /* no link: do not ask behind it */
+    say("     Bus numbers %08x, memory behind it %08x\n", rd32(RP1_PCIE + 0x18), rd32(RP1_PCIE + 0x20));
+    wr32(RP1_PCIE + 0x9000, 1u << 20);                /* settings of bus 1, device 0 */
+    a = probe32(RP1_PCIE + 0x8000, &id);
+    b = probe32(RP1_PCIE + 0x8004, &v);
+    for (unsigned i = 0; i < 3; i++) (void)probe32(RP1_PCIE + 0x8010 + i * 4, &bar[i]);
+    say("     Behind it: ID %08x (%d), command %08x (%d), BARs %08x %08x %08x\n", id, a, v, b, bar[0], bar[1], bar[2]);
+}
+#endif
+
 /* ---- serial line -------------------------------------------------------------- */
 
 static void serial_start(void)
 {
     uint32_t v = 0;
 #ifndef PI500_QEMU
+    rp1_find();
     int rc = probe32(RP1_ID_REG, &v);
-    say("%s RP1 chip: %08x%s\n", verdict(!rc && v == RP1_ID), v, rc ? " (no answer)" : "");
-    if (rc || v != RP1_ID) { say("     No serial line and no USB without the RP1\n"); return; }
+    say("%s RP1 chip at %lx: %08x%s\n", verdict(!rc && v == RP1_ID), RP1(0), v, rc ? " (no answer)" : "");
+    if (!rc) code_serial = 3;                         /* something answers, not the RP1 */
+    if (rc || v != RP1_ID) { say("     No serial line and no USB without the RP1\n"); rp1_details(); return; }
 #endif
     if (probe32(UART_BASE + 0x18, &v) || v == 0xffffffffu) { say("%s Serial line does not answer\n", verdict(0)); return; }
     uint32_t cr = rd32(UART_BASE + 0x30);
+    code_serial = 4;                                  /* the RP1 is there, its UART switched off */
 #ifdef PI500_QEMU
     wr32(UART_BASE + 0x30, cr = 0x301);
 #endif
     serial_ok = (cr & 0x101u) == 0x101u;              /* switched on and may send */
+    if (serial_ok) code_serial = 1;
     say("%s Serial line: control %x, baud divisor %u+%u/64\n", verdict(serial_ok), cr, rd32(UART_BASE + 0x24), rd32(UART_BASE + 0x28));
 }
 
 /* ---- cores ---------------------------------------------------------------------- */
 
-static uint32_t started[CORES], finished[CORES], go, counter;
+static uint32_t started[CORES], finished[CORES], go, counter, cores_up = 1;
 
 static void count_up(void) { for (unsigned i = 0; i < 100000; i++) __atomic_fetch_add(&counter, 1, __ATOMIC_RELAXED); }
 
@@ -446,6 +603,7 @@ static void cores_start(void)
         if (rc || !wait_for(&started[n])) say("%s Core %u does not start (%ld)\n", verdict(0), (unsigned)n, rc);
         else up++;
     }
+    cores_up = up;
     __atomic_store_n(&go, 1, __ATOMIC_RELEASE);
     count_up();
     for (unsigned n = 1; n < CORES; n++) if (started[n]) wait_for(&finished[n]);
@@ -519,11 +677,11 @@ void kmain(uint64_t dtb, uint64_t el)
     say("     Loaded at %lx, CPU %lx, MMFR0 %lx, timer %u kHz\n", (uint64_t)_start, sysreg(MIDR_EL1), mm, (unsigned)(sysreg(CNTFRQ_EL0) / 1000u));
 
     memory_start();
+    device_tree(dtb);
     firmware();
     screen_start();
     test_picture();
     say("%s", "");                                    /* the lines so far onto the screen */
-    device_tree(dtb);
     serial_start();
     cores_start();
     chips();
@@ -531,5 +689,16 @@ void kmain(uint64_t dtb, uint64_t el)
     if (failures) say("\nFINISHED with %u FAIL\n", failures);
     else          say("\nFINISHED - everything OK\n");
     say("You can switch off now.\n");
-    for (;;) { led(1); delay_us(500000); led(0); delay_us(500000); }
+    if (screen_ok) for (;;) { led(1); delay_us(500000); led(0); delay_us(500000); }
+
+    /* No picture: the LED is on for three seconds, "here it starts", then five
+       numbers as flashes with a pause behind each (docs/PI500.md) */
+    const uint32_t report[5] = { code_tree, code_mbox, code_hvs, cores_up, code_serial == 1 && !serial_ok ? 5u : code_serial };
+    for (;;) {
+        led(1); delay_us(3000000); led(0); delay_us(2000000);
+        for (unsigned i = 0; i < 5; i++) {
+            for (uint32_t k = 0; k < report[i]; k++) { led(1); delay_us(300000); led(0); delay_us(300000); }
+            delay_us(2000000);
+        }
+    }
 }

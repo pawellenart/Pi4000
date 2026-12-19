@@ -46,6 +46,15 @@ echo "Done: $OUT/$NAME.img ($(stat -c %s "$OUT/$NAME.img") bytes)"
 for f in bcm2712-rpi-500.dtb overlays/bcm2712d0.dtbo; do
     [[ -f "$FW/$f" ]] || { echo "ERROR: $FW/$f is missing - run scripts/setup.sh first" >&2; exit 1; }
 done
+
+# The firmware sets up a picture for the kernel only if the device tree has no
+# active "fb" node. Raspberry Pi OS switches it off with the vc4-kms-v3d
+# overlay; here it is done in the file itself.
+DTB="$OUT/bcm2712-rpi-500.dtb"
+cp "$FW/bcm2712-rpi-500.dtb" "$DTB"
+FB=$(fdtget -t s "$DTB" /__symbols__ fb)
+fdtput -t s "$DTB" "$FB" status disabled
+
 mkdir -p "$ROOT/work/out"
 IMG="$ROOT/work/out/Pi500-test.img"
 rm -f "$IMG"; truncate -s 65M "$IMG"
@@ -54,7 +63,7 @@ P="$IMG@@1M"
 mformat -i "$P" -F -T 131072 -c 1 -v PI500-TEST -h 255 -s 63 ::
 mcopy -i "$P" "$ROOT/image/pi500/config.txt" ::config.txt
 mcopy -i "$P" "$OUT/kernel-pi500.img" ::kernel-pi500.img
-mcopy -i "$P" "$FW/bcm2712-rpi-500.dtb" ::
+mcopy -i "$P" "$DTB" ::
 mmd -i "$P" ::overlays
 mcopy -i "$P" "$FW/overlays/bcm2712d0.dtbo" ::overlays/
 echo "Done: $IMG"
