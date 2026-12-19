@@ -12,8 +12,13 @@
 
 /* While the Pi 500 is being worked on: the kernel's messages on the screen and
    signs with the LED until the Amiga's picture begins (docs/PI500.md). 0 takes
-   both out, and the waiting with them. */
+   both out. */
 #define PI500_BOOT_TEXT     1
+/* 1: wait while they are shown, 5 seconds, then 20 in which keys and mouse
+   movements appear as text. For tests only */
+#ifndef PI500_BOOT_PAUSE
+#define PI500_BOOT_PAUSE    0
+#endif
 
 /* Where the devices are. PI500_QEMU: a variant for QEMU's raspi4b, the Pi 4's
    addresses, plain memory for the HVS and the GPIO (scripts/test-pi500-amiga-qemu.sh) */

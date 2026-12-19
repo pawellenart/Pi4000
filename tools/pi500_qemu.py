@@ -8,7 +8,7 @@ QEMU has no Pi 500 display chip. Its registers are plain memory here; the
 display list the kernel leaves there is read the way Linux writes it, and the
 picture it describes is drawn into a file.
 """
-import mmap, os, re, socket, struct, subprocess, sys, tempfile, time, zlib
+import mmap, re, socket, struct, subprocess, sys, tempfile, time, zlib
 
 W, H, FB, HVS, KERNEL_VA = 1920, 1080, 0x3a000000, 0xa00000, 0xffffff8000000000
 
@@ -26,19 +26,17 @@ class Qemu:
     def __init__(self, tmp, kernel, initramfs, dtb, card):
         self.tmp = tmp
         self.err = open(tmp + '/err', 'w+')
+        self.s, theirs = socket.socketpair()         # no file: a Windows drive has no socket files
         self.p = subprocess.Popen(
             ['qemu-system-aarch64', '-M', 'raspi4b', '-kernel', kernel, '-initrd', initramfs, '-dtb', dtb,
              '-drive', f'if=sd,format=raw,file={card}', '-display', 'none', '-serial', 'null',
-             '-monitor', f'unix:{tmp}/mon,server,nowait'], stderr=self.err)
-        for _ in range(50):
-            if os.path.exists(tmp + '/mon') or self.p.poll() is not None:
-                break
-            time.sleep(.1)
+             '-chardev', f'socket,id=mon,fd={theirs.fileno()}', '-mon', 'mon'],
+            stderr=self.err, pass_fds=[theirs.fileno()])
+        theirs.close()
+        time.sleep(1)
         if self.p.poll() is not None:
             self.err.seek(0)
             sys.exit('QEMU did not start: ' + self.err.read())
-        self.s = socket.socket(socket.AF_UNIX)
-        self.s.connect(tmp + '/mon')
         self.answer()
 
     def answer(self):
@@ -137,8 +135,10 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         q = Qemu(tmp, kernel, initramfs, dtb, card)
         try:
-            time.sleep(15)
-            lit = text_screen(q.memory(FB, W * 2 * H), out + '/pi500-amiga-qemu-text.png')
+            end, lit = time.time() + 30, False          # they pass by: look often, keep the first good one
+            while not lit and time.time() < end:
+                time.sleep(.2)
+                lit = text_screen(q.memory(FB, W * 2 * H), out + '/pi500-amiga-qemu-text.png')
             check(lit, 'start messages on the screen: pi500-amiga-qemu-text.png')
             time.sleep(60)
             q.cmd('stop')

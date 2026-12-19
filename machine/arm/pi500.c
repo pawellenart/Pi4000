@@ -104,15 +104,20 @@ static void text_off(void) { text = 0; }
 void pi500_hold(void)
 {
     phase = 8;
+#if PI500_BOOT_PAUSE
     delay_ms(5000);                                 /* the messages so far; they are in log.txt too */
     if (text) text_clear();
+#endif
     pi500_usb_start();
     phase = 9;
+#if PI500_BOOT_PAUSE
     kprintf("[PI500] *** 20 seconds: press some keys, move the mouse, take a photo of this screen ***\n");
     for (int i = 0; i < 20; i++) {                  /* ends with: LED on */
         pi500_led(i & 1);
         for (int k = 0; k < 100; k++) { pi500_usb_show(); delay_ms(10); }
     }
+#endif
+    pi500_led(1);
 }
 #else
 void pi500_putc(char c) { (void)c; }
