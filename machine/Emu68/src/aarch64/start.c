@@ -35,6 +35,13 @@
 #include "ps_protocol.h"
 #endif
 
+#ifdef AGA_PI5
+#include "pi500.h"
+#include "pi500_start.h"
+#else
+#define TCR_INIT "0x1b5193519"
+#endif
+
 void _start();
 void _boot();
 
@@ -72,6 +79,9 @@ __asm__("   .section .startup           \n"
 "       b.eq    2f                  \n"
 "1:     wfe                         \n"
 "       b 1b                        \n"
+#ifdef AGA_PI5
+PI500_RELOCATE
+#endif
 "2:     mrs     x9, CurrentEL       \n" /* Since we do not use EL2 mode yet, we fall back to EL1 immediately */
 "       and     x9, x9, #0xc        \n"
 "       cmp     x9, #8              \n"
@@ -114,12 +124,20 @@ __asm__("   .section .startup           \n"
 "       str     x9, [x16]           \n" /* Entry 0 of the L1 kernel map points to L2 map now */
 
 "       mov     x9, #" xstr(MMU_ISHARE|MMU_ACCESS|MMU_ATTR_CACHED|MMU_PAGE) "\n" /* Prepare 1:1 cached map of the address space from 0x0 at 0xffffff9000000000 (first 320GB) */
+#ifdef AGA_PI5
+PI500_MAP_IO
+"       mov     x18, 16             \n" /* RAM only: the devices' addresses begin at 64 GB */
+#else
 "       mov     x18, 320            \n"
+#endif
 "       add     x19, x16, #64*8     \n"
 "1:     str     x9, [x19], #8       \n"
 "       add     x9, x9, x10         \n"
 "       sub     x18, x18, #1        \n"
 "       cbnz    x18, 1b             \n"
+#ifdef AGA_PI5
+PI500_PROTECT
+#endif
 
 "       adrp    x16, _boot          \n" /* x16 - address of our kernel + offset */
 "       and     x16, x16, #~((1 << 21) - 1) \n" /* get the 2MB page */
@@ -147,7 +165,7 @@ __asm__("   .section .startup           \n"
 "       ldr     x10, =" xstr(MMU_ATTR_ENTRIES) "\n"
 "       msr     MAIR_EL1, x10       \n" /* Set memory attributes */
 
-"       ldr     x10, =0x1b5193519   \n" /* Upper and lower enabled, both 39bit in size, 36bit IPS */
+"       ldr     x10, =" TCR_INIT "  \n" /* Upper and lower enabled, both 39bit in size, 36bit IPS */
 "       msr     TCR_EL1, x10        \n"
 
 "       adrp    x10, mmu_user_L1    \n" /* Load table pointers for low and high memory regions */
@@ -155,6 +173,9 @@ __asm__("   .section .startup           \n"
 "       adrp    x10, mmu_kernel_L1  \n"
 "       msr     TTBR1_EL1, x10      \n"
 
+#ifdef AGA_PI5
+PI500_MMU_READY
+#endif
 "       isb     sy                  \n"
 "       mrs     x10, SCTLR_EL1      \n"
 "       orr     x10, x10, #1        \n"
@@ -195,6 +216,9 @@ __asm__("   .section .startup           \n"
 "       msr     CNTHCTL_EL2, x10    \n"
 "       mov     x10, #0x80000000    \n" /* EL1 is AArch64 */
 "       msr     HCR_EL2, x10        \n"
+#ifdef AGA_PI5
+PI500_EL2
+#endif
 "       adr     x10, continue_boot  \n" /* Fallback to continue_boot in EL1 */
 "       msr     ELR_EL2, x10        \n"
 "       ldr     w10, =0x000003c5    \n"
@@ -384,6 +408,9 @@ __asm__(
 "       msr     CNTHCTL_EL2, x10    \n"
 "       mov     x10, #0x80000000    \n" /* EL1 is AArch64 */
 "       msr     HCR_EL2, x10        \n"
+#ifdef AGA_PI5
+PI500_EL2
+#endif
 "       ldr     x10, =_sec_continue_boot  \n" /* Fallback to continue_boot in EL1 */
 "       msr     ELR_EL2, x10        \n"
 "       ldr     w10, =0x000003c5    \n"
@@ -395,7 +422,7 @@ __asm__(
 "       ldr     x10, =" xstr(MMU_ATTR_ENTRIES) "\n"
 "       msr     MAIR_EL1, x10       \n" /* Set memory attributes */
 
-"       ldr     x10, =0x1b5193519    \n" /* Upper and lower enabled, both 39bit in size, 36bit IPS */
+"       ldr     x10, =" TCR_INIT "   \n" /* Upper and lower enabled, both 39bit in size, 36bit IPS */
 "       msr     TCR_EL1, x10        \n"
 
 "       adrp    x10, mmu_user_L1    \n" /* Load table pointers for low and high memory regions */
@@ -492,7 +519,7 @@ void secondary_boot(void)
 #endif
 #endif
 
-#if defined(FRF_VIRTUAL_AGA) && !defined(FRF_USB_HOST)
+#if defined(FRF_VIRTUAL_AGA) && !defined(FRF_USB_HOST) && !defined(AGA_PI5)
     /* Pi4000: the Pi 4 / Pi 400 - USB through PCIe and the VL805 (bm_xhci.c) */
     if (cpu_id == 1) {                       /* it waits for the 68k's start itself */
         extern void bm_xhci_main(void);
@@ -559,8 +586,10 @@ void secondary_boot(void)
             { extern void bm_log_service(void); bm_log_service(); }   /* amiga/log.txt */
             { extern void aga_osd_early_service(void); aga_osd_early_service(); }   /* the menu without Amiga pictures */
             { extern void bm_hd_stage_service(void); bm_hd_stage_service(); }       /* start stages -> log.txt */
+#ifndef AGA_PI5     /* Pi 500: not yet (docs/PI500.md, stage 5) */
             { extern void bm_bt_service(void); bm_bt_service(); }   /* Bluetooth controllers (bm_bt.c) */
             { extern void bm_net_service(void); bm_net_service(); }   /* v1.28: WLAN and the file page (bm_wlan.c, bm_net.c) */
+#endif
             { extern void frf_boot_dots_tick(void); frf_boot_dots_tick(); }   /* the three dots under the start picture */
             { extern void aga_lowchip_watch(void); aga_lowchip_watch(); }   /* v0.79: who writes AROS' trap area */
             aga_nap();
@@ -1107,6 +1136,9 @@ void boot(void *dtree)
     libdeflate_set_memory_allocator(my_malloc, my_free);
 
     /* Parse device tree */
+#ifdef AGA_PI5
+    dtree = pi500_tree_at(dtree);
+#endif
     dt_parse((void*)dtree);
 
     e = dt_find_node("/chosen");
@@ -1164,6 +1196,9 @@ void boot(void *dtree)
         dt_add_property(e, "ppc-jit-size", &size, 4);
     }
 
+#ifdef AGA_PI5
+    pi500_tree();
+#endif
     int is_bcm2711 = !!dt_find_node("/scb");
 
     /* If /emu68/brcm-emmc does not exist yet (was not loaded from overlay) create it now with sane defaults */
@@ -1887,6 +1922,18 @@ void boot(void *dtree)
         InitFunctions++;
     }
 
+#ifdef AGA_PI5
+    pi500_hold();
+    for (unsigned core = 1; core < 4; core++)
+    {
+        while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
+        kprintf("[BOOT] Waking up CPU %d\n", core);
+        temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
+        pi500_start_core(core, mmu_virt2phys((intptr_t)_secondary_start));
+    }
+    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
+    pi500_led(0);
+#else
     intc_global_init();
 
     while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
@@ -1922,6 +1969,7 @@ void boot(void *dtree)
     __asm__ volatile("sev");
 
     while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
+#endif
 
     __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
 

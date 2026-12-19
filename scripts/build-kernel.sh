@@ -9,7 +9,8 @@
 #
 # Verwendung:
 #   scripts/build-kernel.sh              # beide Kernel (Pi 3 und Pi 4)
-#   PI=4 scripts/build-kernel.sh         # nur einer: 3 oder 4
+#   PI=4 scripts/build-kernel.sh         # nur einer: 3, 4 oder 500
+#                                        # (500: Pi 500, im Aufbau, docs/PI500.md)
 #   DEBUG=1 scripts/build-kernel.sh
 
 set -euo pipefail
@@ -50,6 +51,9 @@ if ! command -v cmake &>/dev/null; then
 fi
 
 CMAKE_BUILD="$BUILD_DIR/cmake-build-pi$PI"
+PI5_OPTS=""
+[[ "$PI" == "500" ]] && PI5_OPTS="-DAGA_PI5=ON"
+[[ "$PI" == "500-qemu" ]] && PI5_OPTS="-DAGA_PI5=ON -DAGA_PI5_QEMU=ON"   # scripts/test-pi500-amiga-qemu.sh
 if [[ "$PI" == "3" ]]; then
     AGA_PI3=ON; DIST=ON
     # TinyUSB über den DWC2-Controller des Pi 3 (Tastatur, Maus, Pads, Sticks)
@@ -82,7 +86,7 @@ cmake -S "$SRC_DIR/Emu68" -B "$CMAKE_BUILD" \
     -DAGA_PI3=$AGA_PI3 \
     -DAGA_PISTORM="$SRC_DIR" \
     -DFRF_VIRTUAL_AGA=ON \
-    $USB_OPTS \
+    $USB_OPTS $PI5_OPTS \
     -DFRF_DISTRIBUTION_BUILD=$DIST \
     -DFRF_RTG_HANDOFF=ON \
     -DFRF_SNAP_DEV_CAPTURE=ON \

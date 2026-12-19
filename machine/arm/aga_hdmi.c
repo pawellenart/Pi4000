@@ -853,6 +853,9 @@ static void edid_log(const uint8_t *e, int nb)
    0x7EF00700 (vc4_hdmi_regs.h: HORZB 0x0c8 / 0x0e8, packet RAM). */
 int aga_hdmi_retime(int ntsc)
 {
+#ifdef AGA_PI5
+    return -2;                          /* stage 4, docs/PI500.md */
+#endif
     int p3 = aga_is_pi3();
     uint32_t pv = p3 ? 0x7E807000u : 0x7E20A000u;
     uint32_t horzb = p3 ? 0x7E9020C8u : 0x7EF007E8u;

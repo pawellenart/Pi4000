@@ -612,6 +612,9 @@ static int edid_pick(int *w, int *h, int *hz)
 
 static int sync_hdmi(int ntsc)
 {
+#ifdef AGA_PI5
+    return 0;                           /* the Pi 500's firmware ignores these settings */
+#endif
     int changed = 0;
     bm_file_t f;
     if (bm_fat_mount(1) == 0 && bm_fat_find("config.txt", &f) == 0 && f.size < 12000u) {

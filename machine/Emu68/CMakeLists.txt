@@ -543,6 +543,17 @@ if(AGA_PISTORM)
         # Pi 3). Last -mtune wins over add_compile_options'.
         target_compile_options(Emu68.elf PRIVATE -mtune=cortex-a53)
     endif()
+    # AGA_PI5: the Raspberry Pi 500 kernel (docs/PI500.md)
+    option(AGA_PI5 "AGA-PISTORM: the Raspberry Pi 500 kernel" OFF)
+    if(AGA_PI5)
+        target_compile_definitions(Emu68.elf PRIVATE AGA_PI5=1)
+        target_include_directories(Emu68.elf PRIVATE ${AGA_PISTORM}/arm)
+        target_sources(Emu68.elf PRIVATE ${AGA_PISTORM}/arm/pi500.c)
+        option(AGA_PI5_QEMU "AGA-PISTORM: the variant for QEMU's raspi4b" OFF)
+        if(AGA_PI5_QEMU)
+            target_compile_definitions(Emu68.elf PRIVATE PI500_QEMU=1)
+        endif()
+    endif()
     # GCC 14.2's vectorisers are fucking broken on big-endian AArch64. Proved
     # under qemu-aarch64_be with Ubuntu's gcc-14 and Arm's 14.2.rel1 on
     # 2026-10-10:

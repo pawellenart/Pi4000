@@ -1648,6 +1648,11 @@ static void map_pcie_mmio_window(uint32_t *start_map)
 
 void platform_init()
 {
+#ifdef AGA_PI5
+    extern void pi500_platform_init(void);
+    pi500_platform_init();
+    return;
+#endif
     uint32_t start_map = 0xf20 / 2;
 
     /*

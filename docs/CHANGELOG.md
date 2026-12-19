@@ -9,6 +9,7 @@ Newest version at the top. Each section can be copied as it is into the text of 
 - **Building:** works with Ubuntu 26.04, and from a Windows checkout with `scripts/wsl-build.sh`. `scripts/run-host-tests.sh` runs the PC tests. Nothing changes in the emulation.
 
 - **Raspberry Pi 500, stage 1:** a start-up test on a card of its own ([PI500.md](PI500.md)). It checks the CPU, memory, cores and picture; it is not an Amiga yet.
+- **Raspberry Pi 500, stage 2 (passed on the machine):** the real kernel with SD card and Amiga picture, on a test card of its own ([PI500.md](PI500.md)).
 
 ## v1.38
 

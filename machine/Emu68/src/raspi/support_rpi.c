@@ -143,7 +143,13 @@ static void putByteLog(void *io_base, char chr)
 {
     if (bm_klog_head_n < sizeof bm_klog_head) bm_klog_head[bm_klog_head_n++] = chr;
     else { bm_klog_tail[bm_klog_tail_n & 65535u] = chr; bm_klog_tail_n++; }
+#ifdef AGA_PI5     /* no serial text: the pins are on the RP1 chip */
+    extern void pi500_putc(char c);
+    (void)io_base;
+    pi500_putc(chr);
+#else
     putByte(io_base, chr);
+#endif
 }
 
 void __printf_chk(int, const char *restrict format, ...)
@@ -246,7 +252,16 @@ static void mbox_send(uint32_t channel, uint32_t data)
 }
 
 //uint32_t FBReq[128] __attribute__((aligned(16)));
+#ifdef AGA_PI5
+#include "pi500.h"
+uint32_t *FBReq = (uint32_t *)(0xffffff9000000000 + PI500_MBOX_PHYS);
+/* The Pi 500's firmware may answer 0x80000001, "partly", although it did what
+   was asked; the answer itself tells (docs/PI500.md) */
+#define MBOX_ANSWERED(code) (((code) & 0xfffffffeu) == 0x80000000u)
+#else
 uint32_t *FBReq = (uint32_t *)0xffffff9000001000;
+#define MBOX_ANSWERED(code) ((code) == 0x80000000)
+#endif
 
 /* Report physical Pi model, not the optional fallback device-tree model.
  * Firmware property tag 0x00010002 (GET_BOARD_REVISION). Only queried during
@@ -331,7 +346,7 @@ static int get_edid_block_nl(uint32_t block, uint8_t *out)
     mbox_recv(8);
     arm_dcache_invalidate((intptr_t)FBReq, 160);
 
-    if (LE32(FBReq[1]) != 0x80000000 || LE32(FBReq[5]) != block || FBReq[6] != 0)
+    if (!MBOX_ANSWERED(LE32(FBReq[1])) || LE32(FBReq[5]) != block || FBReq[6] != 0)
         return -1;
     const uint8_t *b = (const uint8_t *)&FBReq[7];   /* bajtovi kako ih je firmware zapisao */
     for (int i = 0; i < 128; i++) out[i] = b[i];
@@ -550,6 +565,9 @@ void setup_serial()
     of_node_t *e = NULL;
     int async = 0;
 
+#ifdef AGA_PI5
+    return;
+#endif
     serial_up = 1;
 
     e = dt_find_node("/chosen");
@@ -639,10 +657,24 @@ int get_edid_block(uint32_t block, uint8_t *out) { mbox_lock(); int r = get_edid
 uint32_t get_max_clock_rate(uint32_t clock_id) { mbox_lock(); uint32_t r = get_max_clock_rate_nl(clock_id); mbox_unlock(); return r; }
 uint32_t get_min_clock_rate(uint32_t clock_id) { mbox_lock(); uint32_t r = get_min_clock_rate_nl(clock_id); mbox_unlock(); return r; }
 uint32_t set_clock_rate(uint32_t clock_id, uint32_t speed) { mbox_lock(); uint32_t r = set_clock_rate_nl(clock_id, speed); mbox_unlock(); return r; }
+#ifdef AGA_PI5     /* the firmware has set the picture up already (pi500.c) */
+void get_vc_memory(void **base, uint32_t *size) { *base = NULL; *size = 0; }
+struct Size get_display_size(void) { return (struct Size){ pi500_screen.w, pi500_screen.h }; }
+void init_display(struct Size dimensions, void **framebuffer, uint32_t *pitch)
+{
+    (void)dimensions; (void)get_vc_memory_nl; (void)get_display_size_nl; (void)init_display_nl;
+    pi500_screen_map();
+    *framebuffer = (void *)pi500_screen.base;
+    *pitch = pi500_screen.pitch;
+}
+#else
 void get_vc_memory(void **base, uint32_t *size) { mbox_lock(); get_vc_memory_nl(base, size); mbox_unlock(); }
 struct Size get_display_size(void) { mbox_lock(); struct Size r = get_display_size_nl(); mbox_unlock(); return r; }
+#endif
 uint32_t enable_unicam_domain(void) { mbox_lock(); uint32_t r = enable_unicam_domain_nl(); mbox_unlock(); return r; }
+#ifndef AGA_PI5
 void init_display(struct Size dimensions, void **framebuffer, uint32_t *pitch) { mbox_lock(); init_display_nl(dimensions, framebuffer, pitch); mbox_unlock(); }
+#endif
 
 /* Pi4000: a whole property request through the proven path above - Emu68's
    own FBReq page (phys 0x1000, which the firmware answers on every Pi),
@@ -682,6 +714,9 @@ int frf_mbox_property(uint32_t *buf, uint32_t bytes, int wait, uint32_t timeout_
     }
     arm_dcache_invalidate((intptr_t)FBReq, bytes);
     for (uint32_t i = 0; i < bytes / 4; i++) buf[i] = FBReq[i];
+#ifdef AGA_PI5
+    if (MBOX_ANSWERED(LE32(buf[1]))) buf[1] = LE32(0x80000000u);
+#endif
     rc = (LE32(buf[1]) == 0x80000000u) ? 0 : -1;
 out:
     mbox_unlock();

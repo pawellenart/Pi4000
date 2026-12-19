@@ -1,0 +1,18 @@
+# Pi4000 - stage 2 test card for the Raspberry Pi 500 (docs/PI500.md)
+arm_64bit=1
+kernel=kernel-pi500.img
+
+# the built-in Kickstart (AROS), right behind the kernel: 64 to 96 MB must stay free
+initramfs initramfs followkernel
+
+# no check for a Linux device tree: this is not Linux
+os_check=0
+
+# the firmware sets up a picture and names it in the device tree
+max_framebuffers=2
+framebuffer_depth=16
+
+# the RP1 chip stays as the firmware set it up
+enable_uart=1
+enable_rp1_uart=1
+pciex4_reset=0

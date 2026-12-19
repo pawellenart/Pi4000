@@ -147,7 +147,16 @@ static int soft_request_h,soft_request_v;
 static uint32_t area_step_h, area_step_v;   /* za što su napravljeni; 0 ništa */
 static int cur_look = 1;
 
+#ifdef AGA_PI5
+static uint32_t reg_rd(uintptr_t a)
+{
+    uint32_t v = LE32(*(volatile uint32_t *)a), r = (uint32_t)(a - (HVS_BASE + 0x100));
+    /* the next and the running list: 12 bits of the register */
+    return r < 0xc0 && ((r & 0x3f) == 0x10 || (r & 0x3f) == 0x1c) ? v & 0xfffu : v;
+}
+#else
 static inline uint32_t reg_rd(uintptr_t a)          { return LE32(*(volatile uint32_t *)a); }
+#endif
 static inline void     reg_wr(uintptr_t a, uint32_t v) { *(volatile uint32_t *)a = LE32(v); }
 /* one read of a display-list word, as it comes - only for the reads that
    report and never write anything back (the pointer probe, the map, the
@@ -215,6 +224,10 @@ static uint32_t dl_rd(uint32_t w)
     dl_misread(w, 0);
     return v;
 }
+
+#ifdef AGA_PI5
+#include "pi500_hvs.h"
+#endif
 
 static void write_kernels(void)
 {
@@ -739,6 +752,11 @@ int aga_video_init_at(uint8_t *fbmem_va, uintptr_t fbmem_phys)
     mbox_call();
     disp_w = LE32(req[pos]);
     disp_h = LE32(req[pos + 1]);
+#ifdef AGA_PI5
+    disp_w = pi500_screen.w;
+    disp_h = pi500_screen.h;
+    p5_background();
+#endif
     if (disp_w < 320 || disp_h < 200 || disp_w > 4096 || disp_h > 4096) {
         kprintf("[AGA] HVS: implausible display size %dx%d, video disabled\n", disp_w, disp_h);
         return -1;
@@ -1187,6 +1205,9 @@ static int grille_ready(void)
 #define CTL_UNITY_VC6 (1UL << 15)
 static uint32_t mask_plane(uint32_t o)
 {
+#ifdef AGA_PI5
+    return p5_overlay(o, P5_GRILLE, dst_x, dst_y, dst_w, dst_h, fb_phys + MASK_OFF, 0);
+#endif
     uint32_t start = o++;                        /* njegov control word zadnji, kao slikin */
     if (hvs_gen == 4) {
         dl_wr(o++, VC4_POS0(dst_x, dst_y));
@@ -1334,6 +1355,12 @@ static int scan_ready(void)
    no line buffer). Returns the word after it. */
 static uint32_t scan_plane(uint32_t o)
 {
+#ifdef AGA_PI5
+    struct p5_plane p = { P5_SCANLINES, CTL_FORMAT(FMT_RGBA8888) | CTL_PIXEL_ORDER(ORDER_BGRA),
+                          dst_x, dst_y, dst_w, dst_h, SCAN_W, dst_h, SCAN_W * 4, fb_phys + SCAN_OFF,
+                          ((uint32_t)SCAN_W << 16) / dst_w, 0 };
+    return p5_plane(o, &p);
+#endif
     uint32_t start = o++;                        /* its control word last, like the picture's */
     if (hvs_gen == 4) {
         dl_wr(o++, VC4_POS0(dst_x, dst_y));
@@ -1374,6 +1401,19 @@ static uint32_t osd_plane(uint32_t o);
 static void build_list(uint32_t block, uintptr_t frame_phys)
 {
     uint32_t o = block + 1;
+#ifdef AGA_PI5
+    {
+        struct p5_plane p = { P5_PICTURE, CTL_FORMAT(FMT_RGBA8888) | CTL_PIXEL_ORDER(ORDER_BGRA) | P5_OPAQUE,
+                              dst_x, dst_y, dst_w, dst_h, crop_w, src_rows, src_pitch, frame_phys + crop_off,
+                              scale_x, scale_y };
+        uint32_t d[P5_MAX_WORDS];
+        uint8_t own[P5_MAX_WORDS];
+        uint32_t n = p5_words(&p, d, own);
+        for (uint32_t i = 1; i < n; i++) { bl_want[i - 1] = d[i]; bl_mine[i - 1] = own[i]; dl_wr(block + i, d[i]); }
+        bl_ctl = d[0];
+        o = block + n;
+    }
+#else
     #define BLW(v, mine) do { uint32_t v_ = (v); uint32_t i_ = o - block - 1; \
         if (i_ < BL_MAX) { bl_want[i_] = v_; bl_mine[i_] = (mine); } dl_wr(o++, v_); } while (0)
     if (hvs_gen == 4) {
@@ -1400,10 +1440,13 @@ static void build_list(uint32_t block, uintptr_t frame_phys)
     BLW(KERNEL_WORD, 1);                            /* plane 1, RGB ih ne koristi */
     BLW(KERNEL_WORD + KERNEL_WORDS, 1);
     #undef BLW
+#endif
     bl_n = o - block - 1;
     bl_block = block;
+#ifndef AGA_PI5
     bl_ctl = CTL_VALID | CTL_WORDS(o - block) | CTL_ALPHA_EXPAND | CTL_RGB_EXPAND
            | CTL_FORMAT(FMT_RGBA8888) | CTL_PIXEL_ORDER(hvs_gen == 4 ? ORDER_VC4_ARGB_BYTES : ORDER_BGRA);
+#endif
     dl_wr(block, bl_ctl);
     if (scan_ready()) o = scan_plane(o);
     if (grille_ready()) o = mask_plane(o);
@@ -1470,6 +1513,10 @@ static uint32_t win_off(void) { return frame_woven ? (uint32_t)frame_row * AGA_O
    sit wrong for the whole game. */
 static void build_windowed_list(uint32_t block, uint32_t base, uintptr_t frame_phys, int wx, int wy, int ww, int wh)
 {
+#ifdef AGA_PI5     /* a window on a real Amiga's screen: never in Pi4000 */
+    build_list(block, frame_phys);
+    return;
+#endif
     uint32_t n = list_len(base);
     int ox, oy; uint32_t sx, sy, modew;
     base_plane_geometry(base, &ox, &oy, &sx, &sy, &modew);
@@ -4470,6 +4517,10 @@ static void osd_plane_update(void)
 /* unity plane: CTL, POS0, (VC6: alpha,) POS2, POS3, PTR0, PTRCTX0, PITCH0 */
 static uint32_t osd_plane(uint32_t o)
 {
+#ifdef AGA_PI5
+    return p5_overlay(o, P5_MENU, osd_pl_x, osd_pl_y, osd_pl_w, osd_pl_h,
+                      fb_phys + OSD_BUF_OFF + (uintptr_t)osd_pl_buf * OSD_BUF_BYTES, osd_pl_pitch * 4u);
+#endif
     uint32_t start = o++;
     if (hvs_gen == 4) {
         dl_wr(o++, VC4_POS0(osd_pl_x, osd_pl_y));
@@ -4999,6 +5050,9 @@ static void hsync_frame(void)
 void aga_video_hdmi_sync(int on)
 {
     if (!video_ok) return;
+#ifdef AGA_PI5
+    on = 0;                             /* the HDMI timing: stage 4, docs/PI500.md */
+#endif
     hsync_on = on ? 1 : 0;
     if (!on) hsync_restore();
     else hsync_report(-1);
@@ -5098,7 +5152,9 @@ static int rtg_format(uint32_t f, uint32_t *ctl, uint32_t *bpp)
     case 9:  *ctl = CTL_FORMAT(FMT_RGBA8888) | CTL_PIXEL_ORDER(hvs_gen == 4 ? 3 : ORDER_ARGB); *bpp = 4; return 1;  /* B8G8R8A8 */
     case 4:  *ctl = CTL_FORMAT(FMT_RGB565) | CTL_PIXEL_ORDER(ORDER_XRGB); *bpp = 2; return 1;            /* R5G6B5PC */
     case 5:  *ctl = CTL_FORMAT(FMT_RGB555) | CTL_PIXEL_ORDER(ORDER_XRGB); *bpp = 2; return 1;            /* R5G5B5PC */
+#ifndef AGA_PI5     /* this HVS' palette words: open, docs/PI500.md */
     case 1:  *ctl = CTL_FORMAT(13) | CTL_PIXEL_ORDER(3); *bpp = 1; return 1;     /* CLUT: palette, order 3 = 8 bpp */
+#endif
     default: return 0;
     }
 }
@@ -5179,6 +5235,10 @@ static void cur_update(uint32_t w, uint32_t h, uint32_t dx, uint32_t dy, uint32_
 /* as osd_plane: unity, alpha per pixel */
 static uint32_t cur_plane(uint32_t o)
 {
+#ifdef AGA_PI5
+    return p5_overlay(o, P5_POINTER, cur_pl_x, cur_pl_y, cur_pl_w, cur_pl_h,
+                      fb_phys + CUR_BUF_OFF + (uintptr_t)cur_pl_buf * CUR_BUF_BYTES, cur_pl_pitch * 4u);
+#endif
     uint32_t start = o++;
     if (hvs_gen == 4) {
         dl_wr(o++, VC4_POS0(cur_pl_x, cur_pl_y));
@@ -5214,6 +5274,10 @@ static void rtg_build(uint32_t block, uint32_t phys, uint32_t w, uint32_t h, uin
     if (dh < 1) dh = 1;
     uint32_t dx = (disp_w - dw) / 2u, dy = (disp_h - dh) / 2u;
     uint32_t sx = (uint32_t)((0x10000ull * w) / dw), sy = (uint32_t)((0x10000ull * h) / dh);
+#ifdef AGA_PI5
+    struct p5_plane p = { P5_PICTURE, ctlf | P5_OPAQUE, dx, dy, dw, dh, w, h, bpr, phys, sx, sy };
+    uint32_t o = p5_plane(block, &p);
+#else
     uint32_t o = block + 1;
     if (hvs_gen == 4) {
         dl_wr(o++, VC4_POS0(dx, dy));
@@ -5239,6 +5303,7 @@ static void rtg_build(uint32_t block, uint32_t phys, uint32_t w, uint32_t h, uin
     dl_wr(o++, KERNEL_WORD);
     dl_wr(o++, KERNEL_WORD + KERNEL_WORDS);
     dl_wr(block, CTL_VALID | CTL_WORDS(o - block) | CTL_ALPHA_EXPAND | CTL_RGB_EXPAND | ctlf);
+#endif
     cur_update(w, h, dx, dy, dw, dh);
     if (cur_pl_on) o = cur_plane(o);                                /* v1.21: the mouse pointer */
     if (osd_pl_on) o = osd_plane(o);                                /* the menu, on top */

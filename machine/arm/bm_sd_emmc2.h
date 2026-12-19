@@ -148,6 +148,10 @@ static int wait_tran(void)
 static int sd_init(void)
 {
     s_ready = 0;
+#ifdef AGA_PI5
+    extern void pi500_sd_power(void);
+    pi500_sd_power();
+#endif
     if (!s_base_hz) {
         extern uint32_t get_clock_rate(uint32_t clock_id);
         uint32_t caps = erd(E_CAPS);

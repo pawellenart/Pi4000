@@ -69,6 +69,9 @@ The image is now in `work\out\`, for example `Pi4000v1.38.img`. Go on with
 | `scripts/wsl-build.sh image` | Builds both kernels and the SD image |
 | `scripts/wsl-build.sh test` | Runs the tests that work on a PC |
 | `scripts/wsl-build.sh pi500` | Builds the [Pi 500 test card](PI500.md#stage-1-the-start-up-test) |
+| `scripts/wsl-build.sh pi500-amiga` | Builds the [Pi 500 stage 2 card](PI500.md#stage-2-the-amiga-picture) |
+| `scripts/wsl-build.sh pi500-amiga-qemu` | Builds that card and [tests it in QEMU](PI500.md#without-a-pi-1) |
+| `scripts/wsl-build.sh 500` | Builds only the Pi 500 kernel |
 | `scripts/wsl-build.sh pi500-qemu` | Runs the Pi 500 test in QEMU |
 
 From PowerShell, put `wsl -d Ubuntu -- bash` in front.
