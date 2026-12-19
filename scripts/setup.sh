@@ -72,6 +72,7 @@ FW_FILES=(
     bcm2710-rpi-zero-2-w.dtb
     bcm2711-rpi-4-b.dtb
     bcm2711-rpi-400.dtb
+    bcm2712-rpi-500.dtb          # scripts/build-pi500.sh
 )
 
 TOTAL=${#FW_FILES[@]}
@@ -91,7 +92,7 @@ done
 mkdir -p "$FW_DIR/overlays"
 # Lade nur das minimale Overlay das für AGA-STORM nötig ist
 # (overlay-Liste kann später erweitert werden)
-for ov in overlay_map.dtb; do
+for ov in overlay_map.dtb bcm2712d0.dtbo; do
     dest="$FW_DIR/overlays/$ov"
     if [[ ! -f "$dest" ]]; then
         echo "  overlays/$ov ..."

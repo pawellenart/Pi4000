@@ -4,6 +4,8 @@
 #   scripts/wsl-build.sh setup        install the packages (sudo apt), once
 #   scripts/wsl-build.sh [3|4]        build both kernels, or only one
 #   scripts/wsl-build.sh image        kernels, Pi firmware and the SD image
+#   scripts/wsl-build.sh pi500        the Pi 500 test card (docs/PI500.md)
+#   scripts/wsl-build.sh pi500-qemu   the same test in QEMU
 #   scripts/wsl-build.sh test         the tests that run on the PC
 # The whole guide: docs/BUILDING.md. It works on plain Ubuntu as well.
 #
@@ -29,6 +31,7 @@ PACKAGES=(
     libc6-dev-arm64-cross device-tree-compiler
     parted mtools dosfstools exfatprogs build-essential # image and host tests
     gcc-m68k-linux-gnu                                  # tools/bmhd
+    qemu-system-arm                                     # pi500-qemu
 )
 
 setup() {
@@ -81,5 +84,17 @@ case "${1:-all}" in
         cp --sparse=always "$DST"/work/out/*.img "$SRC/work/out/"
         echo "In the Windows checkout: work/out/"
         ;;
-    *) sed -n '3,7p' "$0"; exit 1 ;;
+    pi500)
+        sync_tree
+        bash "$DST/scripts/setup.sh"
+        bash "$DST/scripts/build-pi500.sh"
+        mkdir -p "$SRC/work/out" "$SRC/work/build"
+        cp --sparse=always "$DST/work/out/Pi500-test.img" "$SRC/work/out/"
+        cp "$DST/work/build/kernel-pi500.img" "$SRC/work/build/"
+        echo "In the Windows checkout: work/out/Pi500-test.img"
+        ;;
+    pi500-qemu)
+        sync_tree; mkdir -p "$SRC/work/out"
+        bash "$DST/scripts/test-pi500-qemu.sh" "$SRC/work/out/pi500-qemu.ppm" ;;
+    *) sed -n '3,9p' "$0"; exit 1 ;;
 esac

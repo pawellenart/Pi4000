@@ -68,6 +68,8 @@ The image is now in `work\out\`, for example `Pi4000v1.38.img`. Go on with
 | `scripts/wsl-build.sh 3` or `4` | Builds one kernel |
 | `scripts/wsl-build.sh image` | Builds both kernels and the SD image |
 | `scripts/wsl-build.sh test` | Runs the tests that work on a PC |
+| `scripts/wsl-build.sh pi500` | Builds the [Pi 500 test card](PI500.md#stage-1-the-start-up-test) |
+| `scripts/wsl-build.sh pi500-qemu` | Runs the Pi 500 test in QEMU |
 
 From PowerShell, put `wsl -d Ubuntu -- bash` in front.
 
@@ -91,7 +93,7 @@ single steps. Packages, for Ubuntu 24.04 or newer:
 sudo apt install git rsync make cmake python3 curl build-essential \
     gcc-13-aarch64-linux-gnu g++-13-aarch64-linux-gnu gcc-aarch64-linux-gnu \
     libc6-dev-arm64-cross device-tree-compiler \
-    parted mtools dosfstools exfatprogs gcc-m68k-linux-gnu
+    parted mtools dosfstools exfatprogs gcc-m68k-linux-gnu qemu-system-arm
 ```
 
 Then, in the source folder:

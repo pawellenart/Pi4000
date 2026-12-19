@@ -1,0 +1,17 @@
+# Pi4000 - test card for the Raspberry Pi 500 (docs/PI500.md)
+arm_64bit=1
+kernel=kernel-pi500.img
+
+# no check for a Linux device tree: this is not Linux
+os_check=0
+
+# text on the 40-pin header, GPIO 14/15, 115200 baud; the RP1 chip stays as
+# the firmware set it up
+enable_uart=1
+enable_rp1_uart=1
+pciex4_reset=0
+
+# Second test, 50 Hz: remove the # in both lines, start again and compare
+# "pictures a second" on the screen
+#hdmi_group=1
+#hdmi_mode=19
