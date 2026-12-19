@@ -1156,6 +1156,14 @@ void frf_vcia_peek(uint32_t out[9])
     out[8] = frf_ciaa.pra | (uint32_t)frf_ciaa.imask << 8 | (uint32_t)frf_ciab.imask << 16;
 }
 
+/* Pi4000: RAMSEY, the A4000's memory controller, as far as Kickstart needs it.
+   The "A4000 bonus" module of Kickstart 3.1 (40.68) changes mode bits in the
+   control register and waits until they read back; with $FF it waited forever.
+   There is no memory behind it: the register only keeps the byte. */
+#define RAMSEY_CONTROL 0xDE0003u
+#define RAMSEY_VERSION 0xDE0043u
+static uint8_t ramsey_control;
+
 static int frf_vcia_decode(uint64_t far, int *which, unsigned *reg)
 {
     if ((far & 0xfff000u) == 0xbfe000u) {
@@ -1252,6 +1260,7 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
     {   AGA_TRAP_GUARD();               /* from here on the 68k's v19-v26 are safe (top of file) */
 #ifdef FRF_VIRTUAL_AGA
     if (frf_vcia_write(far, size, value)) return 1;
+    if ((far & 0xffffffffu) == RAMSEY_CONTROL && size == 1) { ramsey_control = (uint8_t)value; return 1; }
     if ((far & 0xffffffffu) >= 0xDC0000 && (far & 0xffffffffu) < 0xDD0000) {   /* Pi4000: the A4000 clock */
         extern void bm_rtc_write(uint32_t addr, int size, uint32_t value);
         bm_rtc_write((uint32_t)far, size, (uint32_t)value);
@@ -1583,6 +1592,8 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
     {   AGA_TRAP_GUARD();               /* from here on the 68k's v19-v26 are safe (top of file) */
 #ifdef FRF_VIRTUAL_AGA
     if (frf_vcia_read(far, size, value)) return 1;
+    if (far == RAMSEY_CONTROL && size == 1) { *value = ramsey_control; return 1; }
+    if (far == RAMSEY_VERSION && size == 1) { *value = 0x0F; return 1; }   /* revision 7, as in the A4000 */
     if (far >= 0xDC0000 && far < 0xDD0000) {              /* Pi4000: the A4000 clock (bm_rtc.c) */
         extern uint32_t bm_rtc_read(uint32_t addr, int size);
         *value = bm_rtc_read((uint32_t)far, size);

@@ -12,6 +12,8 @@ Newest version at the top. Each section can be copied as it is into the text of 
 - **Raspberry Pi 500, stage 3 (passed on the machine):** USB keyboard and mouse with the Pi 4's driver ([PI500.md](PI500.md#stage-3-usb)).
 - **Raspberry Pi 500, stage 2 (passed on the machine):** the real kernel with SD card and Amiga picture, on a test card of its own ([PI500.md](PI500.md)).
 
+- **Kickstart 3.1 of the A4000 (40.68) starts:** it hung on a black screen. The ROM sets up RAMSEY, the A4000's memory controller, and waits until the register at `$DE0003` shows the new value; Pi4000 always answered `$FF`. The register now keeps what is written, the version register `$DE0043` says `$0F`.
+
 ## v1.38
 
 - **Starting a system from a folder works (issue #4):** Workbench 3.1 and OS 3.9 in a folder of `amiga/hdd` stopped at the first command called through an assign: "C:SetPatch" or "C:Version not found", and the assigns seemed gone. AmigaDOS sends such a name in full ("C:SetPatch") together with the lock of the assigned directory (here C). Pi4000 went to the folder's top for every name with a colon and looked for `SetPatch` there. Now the part before the colon is skipped and the rest counts from the lock DOS sent; only a name that starts with a colon (":S/Startup-Sequence") or comes without a lock (a volume or device name) starts at the top. Found with a log from a Workbench 3.1 folder. The fix of v1.32 for this ("every lock knows its volume") was not the cause.
