@@ -287,7 +287,8 @@ Developed and tested on a Raspberry Pi 500 with 8 GB. The aim is to match the Pi
 | Start, all four cores, SD card, settings, Kickstart ROMs, floppies | Works |
 | HDMI picture, 1080p | Works |
 | PAL at 50 Hz, smooth scrolling | Works, also switching PAL/NTSC in the menu |
-| HDMI sound | Works (48 kHz stereo); a long run is not tested yet |
+| HDMI sound | Works (48 kHz stereo); longest logged run so far: 32 minutes |
+| Hard disks (`.hdf`) | Making a new one in the menu works; using one is not tested yet |
 | Built-in keyboard, USB mouse, menus | Works |
 | USB hubs, USB sound cards | Built in, not tested yet |
 | RTG (Picasso96) | Not tested yet; 8-bit modes are still missing |
@@ -304,9 +305,9 @@ separately, from PowerShell in the source folder:
 wsl -d Ubuntu -- bash scripts/wsl-build.sh pi500-amiga
 ```
 
-Write the result, `work/out/Pi500-amiga-test.img`, to an SD card. It is a test image: its
-data partition has only 512 MB, whatever the card's size, and the diagnostic log is
-switched on. Connect the monitor to the HDMI port next to the power socket.
+Write the result, `work/out/Pi500-amiga-test.img`, to an SD card. As with
+the other Pis, the first start makes the data partition **PI4000**, as large as the card
+allows, and then shows the welcome window. Connect the monitor to the HDMI port next to the power socket.
 Progress, open points and technical notes: [docs/PI500.md](docs/PI500.md).
 
 ## Status

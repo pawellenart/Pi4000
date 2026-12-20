@@ -69,7 +69,7 @@ The image is now in `work\out\`, for example `Pi4000v1.38.img`. Go on with
 | `scripts/wsl-build.sh image` | Builds both kernels and the SD image |
 | `scripts/wsl-build.sh test` | Runs the tests that work on a PC |
 | `scripts/wsl-build.sh pi500` | Builds the [Pi 500 test card](PI500.md#stage-1-the-start-up-test) |
-| `scripts/wsl-build.sh pi500-amiga` | Builds the [Pi 500 stage 2 card](PI500.md#stage-2-the-amiga-picture) |
+| `scripts/wsl-build.sh pi500-amiga` | Builds the [Pi 500 card](PI500.md#stage-2-the-amiga-picture) |
 | `scripts/wsl-build.sh pi500-usb-qemu` | [Tests the Pi 500's USB driver in QEMU](PI500.md#stage-3-usb) |
 | `scripts/wsl-build.sh pi500-amiga-qemu` | Builds that card and [tests it in QEMU](PI500.md#without-a-pi-1) |
 | `scripts/wsl-build.sh 500` | Builds only the Pi 500 kernel |
@@ -136,13 +136,13 @@ The version number in the menu and in the file name comes from the file
 
 ## Image options
 
-Set in front of `scripts/make-image.sh`, or of `scripts/wsl-build.sh image` in
+Set in front of `scripts/make-image.sh`, or of `scripts/wsl-build.sh image` or `pi500-amiga` in
 an Ubuntu shell:
 
 | Option | Effect |
 |---|---|
 | `EXFAT_MB=512` | Makes the data partition right away, 512 MB large. For tests only: it does not grow to the card's size |
-| `WITH_LOG=1` | Together with `EXFAT_MB`: switches the diagnostic log on from the first start |
+| `WITH_LOG=1` | Together with `EXFAT_MB`: switches the diagnostic log on from the first start. Always on for the Pi 500 card |
 | `INITRAMFS=/path/file` | Another built-in ROM instead of AROS (256 KB, 512 KB or 1 MB). Rarely useful: ROMs on the card are easier to change |
 
 `scripts/build-initramfs.sh my.rom` alone has no effect on the image:

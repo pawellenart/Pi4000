@@ -9,7 +9,8 @@ Newest version at the top. Each section can be copied as it is into the text of 
 - **Building:** works with Ubuntu 26.04, and from a Windows checkout with `scripts/wsl-build.sh`. `scripts/run-host-tests.sh` runs the PC tests. Nothing changes in the emulation.
 
 - **Raspberry Pi 500, stage 1:** a start-up test on a card of its own ([PI500.md](PI500.md)). It checks the CPU, memory, cores and picture; it is not an Amiga yet.
-- **Raspberry Pi 500, stage 4 (in work):** HDMI sound and 50 Hz for PAL work on the machine; the long run is still to be done ([PI500.md](PI500.md#stage-4-hdmi-sound-and-50-hz)). Sound goes to HDMI from the start, as the Pi 500 has no headphone jack.
+- **Raspberry Pi 500, image:** now like the normal one: only the boot partition, the first start makes the data partition as large as the card.
+- **Raspberry Pi 500, stage 4 (passed on the machine):** HDMI sound and 50 Hz for PAL ([PI500.md](PI500.md#stage-4-hdmi-sound-and-50-hz)). Sound goes to HDMI from the start, as the Pi 500 has no headphone jack.
 - **Raspberry Pi 500, stage 3 (passed on the machine):** USB keyboard and mouse with the Pi 4's driver ([PI500.md](PI500.md#stage-3-usb)).
 - **Raspberry Pi 500, stage 2 (passed on the machine):** the real kernel with SD card and Amiga picture, on a test card of its own ([PI500.md](PI500.md)).
 
