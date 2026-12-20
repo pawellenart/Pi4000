@@ -897,6 +897,15 @@ void parse_cmdline(const char *cmdline)
         aga_hdmi_audio_off = 1;
     if (find_token(cmdline, "aga.hdmiforce"))
         aga_hdmi_force = 1;
+    /* 2W_Amiga: composite (TV out) is recognised by itself (aga_hvs.c);
+       these two say it for a screen that fools the check */
+    {
+        extern int aga_composite_force;
+        if (find_token(cmdline, "aga.composite"))
+            aga_composite_force = 1;
+        if (find_token(cmdline, "aga.nocomposite"))
+            aga_composite_force = -1;
+    }
     /* BM-Amiga: the cores sleep in their waits by default; aga.nosleep
        makes every wait spin again, as before (for comparing) */
     {

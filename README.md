@@ -11,9 +11,6 @@
 > to **720p** or **1080p**, then **Save** – the Pi restarts and runs at 50 Hz
 > from then on.
 
-> **AROS starts although your Kickstart is on the card?** Copying the ROM is not
-> enough: choose it in **F11 → System → Kickstart**, then **Save**.
-
 > **The SD card is prepared the first time it goes into the Pi.** The image
 > holds only the small boot partition. On the first start Pi4000 makes the data
 > partition **PI4000** (exFAT) on the rest of the card, as large as the card
@@ -42,19 +39,24 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
 
 ## What it does
 
-- Runs on **Raspberry Pi 3A+, 3B, 3B+, Zero 2 W, 4 and 400** (the image picks
-  the right kernel by itself)
-- **Raspberry Pi 500: in development.** Picture, sound, keyboard, mouse and SD card
-  work, network and Bluetooth do not yet: [what works](#raspberry-pi-500)
+- Runs on **Raspberry Pi 3A+, 3B, 3B+, Zero 2 W, 4, 400 and 500** (the image picks
+  the right kernel by itself; the Pi 500 is new and experimental, see
+  [Raspberry Pi 500](#raspberry-pi-500))
 - Settings in `amiga/config/A4000.uae` in WinUAE/Amiberry format
 - Kickstart from `amiga/rom` (`kick13.rom`, `kick20.rom`, `kick31.rom` …),
-  also recognised by its contents
+  also recognised by its contents; Amiga Forever ROMs work when their
+  `rom.key` is in `amiga/rom` too
 - Up to 4 floppy drives, floppies from `amiga/adf` with subfolders, inserted
   with **F12** or **Ctrl + Tab**; whatever the Amiga writes to a floppy (saved
   games …) ends up in the `.adf` file
 - Up to 4 hard disks DH0–DH3: `.hdf` images from `amiga/hdf` (also with RDB,
   PFS3/SFS from the image, also over 4 GB) and subfolders of `amiga/hdd`
   (read and write); DH0 boots
+- A CD-ROM drive CD0 (v1.42): `.iso`, `.cue`/`.bin` images from `amiga/iso`,
+  changed in the F11 menu at any time; the Amiga sees it as a SCSI CD drive
+  (unit 4 of `bmhd.device`). The Amiga needs a CD file system for it, set up
+  once – the folder `amiga/hdd/tools/cd-rom` has an installer to double-click,
+  see [docs/CDROM.md](docs/CDROM.md)
 - Data partition **exFAT** (drive PI4000, readable on a PC with Windows, macOS
   and Linux) – Pi4000 makes it by itself on the first start, across the whole card
 - Sound over the headphone jack (default, Pi 3), HDMI or – on Pi 4/400 – a USB
@@ -77,11 +79,17 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
   themselves on the next start
 - **WLAN** (F11 → WLAN): pick a network from the list, enter the password
   (WPA2), done. Then files can be uploaded from a PC, Mac, tablet or phone in the
-  browser to `amiga/rom`, `adf`, `hdf`, `hdd` and `config` (`http://pi4000.local`,
+  browser to `amiga/rom`, `adf`, `hdf`, `hdd`, `iso`, `config` and `scr` (`http://pi4000.local`,
   on Windows also `http://pi4000`, or the IP address from the menu). The Pi also
   appears as **PI4000** under "Network" in Windows Explorer and the Mac Finder:
   share `\\PI4000\amiga` (Mac: `smb://pi4000.local/amiga`), any user name,
   password `amiga`. The A4000's battery clock is set from the internet time
+- **Network for the Amiga** (v1.43): a network card **`uaenet.device`** (SANA-II,
+  same name as in WinUAE) that goes out through the Pi's WLAN – Pi4000 is the
+  router (DHCP, Amiga 10.0.2.15, like WinUAE's slirp). Web, FTP, mail, IRC,
+  `ping` from the Amiga. The folder `amiga/hdd/tools/wifi` has an installer to
+  double-click: on OS 3.2 it sets up Roadshow, on OS 3.1/3.9 it installs the
+  free TCP/IP stack AmiTCP_NG; see [docs/NETWORK.md](docs/NETWORK.md)
 - RTG (Picasso96) with the built-in graphics card **uaegfx** (like WinUAE):
   install Picasso96, choose "uaegfx", done – modes up to 1920x1080 in 8, 16 and
   32 bit, with a hardware mouse pointer (Pi 4/400). Picasso96 does not start next to
@@ -92,7 +100,7 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
   `amiga/splash`
 - While a menu is open the Amiga stands still; with **Shift + F11**
   (**Ctrl + Shift + Esc**) it can also be paused and resumed without a menu
-- Amiga reset with **Ctrl + both Amiga keys** (Windows keys), **Ctrl + left Alt + F11**
+- Amiga reset with **Ctrl + both Amiga keys** (Windows keys), **Ctrl + left Alt + F11**; on keyboards without a right Windows key (Pi 400) the right Ctrl key can be the right Amiga key (F11 → System)
   or in the menu under System; restart the Pi with **Ctrl + left Shift + F11** or
   **Ctrl + left Shift + Backspace**
 - The A4000's clock (Prefs/Time) keeps running and is remembered in `amiga/dat/uhr.txt`
@@ -101,18 +109,7 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
   then a window tells you when the power may go off
 - On the very first start a welcome window with the folders for your own files
 
-## Documentation
-
-| Guide | For |
-|---|---|
-| [Setting up and running](docs/SETUP.md) | Writing the card, Kickstart, floppies, hard disks, Workbench, troubleshooting |
-| [Building](docs/BUILDING.md) | Making the image yourself, on Windows (WSL) or Linux |
-| [Raspberry Pi 500](docs/PI500.md) | What works, how to build and test it, technical notes; **in development** |
-| [Known issues](KNOWN_ISSUES.md) | What does not work, or only partly |
-
 ## Quick start
-
-The short version of [docs/SETUP.md](docs/SETUP.md):
 
 1. Write the image (`Pi4000v….img.xz`) to an SD card with the Raspberry Pi
    Imager or balenaEtcher.
@@ -132,11 +129,8 @@ The short version of [docs/SETUP.md](docs/SETUP.md):
 
    With WLAN this also works without taking the card out: over the network
    share or the file page in the browser.
-4. Card back into the Pi. **Choose your Kickstart: F11 → System → Kickstart,
-   then Save.** Until then the free AROS keeps starting. The Pi restarts with it.
-5. Insert a floppy with **F12**, or choose a hard disk in **F11 → Drives → DH0**
-   and **Save**.
-6. To switch off: **F11 → Power off**, then wait for the message.
+4. Card back into the Pi. Insert a floppy with **F12**, set up everything else
+   with **F11**.
 
 No Kickstart ROMs, no AmigaOS and no games are included.
 
@@ -148,9 +142,10 @@ No Kickstart ROMs, no AmigaOS and no games are included.
 | `amiga/adf` | Floppy images (`.adf`), subfolders welcome |
 | `amiga/config` | `A4000.uae` – the Amiga's settings (your own WinUAE/Amiberry config can go in under this name) |
 | `amiga/hdf` | Hard disk images (`.hdf`), also one folder deeper |
-| `amiga/hdd` | Subfolders the Amiga sees as hard disks (read and write) |
+| `amiga/hdd` | Subfolders the Amiga sees as hard disks (read and write); `tools` holds the installers for the CD drive (`cd-rom`) and the network (`wifi`) |
+| `amiga/iso` | CD images for the CD drive CD0 (`.iso`, `.cue` with its `.bin`, `.bin`), also one folder deeper – see [docs/CDROM.md](docs/CDROM.md) |
 | `amiga/splash` | Your own start picture: `start.png` or `start.jpg` replaces the built-in picture at the start (scaled to fit, without distortion). Older cards: `amiga/startbild` still works |
-| `amiga/scr` | Screenshots: the **Print** key saves the HDMI picture here as `ShotNNN.png` (without menu and messages) |
+| `amiga/scr` | Screenshots: the **Print** key saves the HDMI picture here as `ShotNNN.png` (without menu and messages); also on the network share and the file page |
 | `amiga/dat` | Pi4000's own files (`amiga/` holds only folders): |
 | `amiga/dat/bm-amiga.ini` | Menu language, floppy turbo, Pi clock, mouse speed, sound (output, stereo, filter), Bluetooth on/off, welcome window |
 | `amiga/dat/uhr.txt` | The Amiga's clock at the last power-off – Pi4000 makes it by itself |
@@ -160,7 +155,7 @@ No Kickstart ROMs, no AmigaOS and no games are included.
 | `amiga/bt`, `amiga/wlan` | Firmware for the Pi's radio chip (Bluetooth and WLAN), with licence |
 
 The SD card belongs to Pi4000 alone. The Amiga itself has no direct access to
-it; it is only handed floppies and hard disks.
+it; it is only handed floppies, hard disks and CDs.
 
 ## Keys
 
@@ -177,7 +172,10 @@ it; it is only handed floppies and hard disks.
 | **Print** | Screenshot (PNG) into `amiga/scr` |
 
 Keyboards without F11/F12 (e.g. the **Raspberry Pi 400**) use the shortcuts with **left Ctrl** + **Esc** or **Tab**.
-Without a right Windows key (Pi 400) the Amiga reset is in the F11 menu under **System**.
+Without a right Windows key (Pi 400): **F11 → System → Right Ctrl → Right Amiga** makes the right Ctrl
+key the right Amiga key (for programs' Right-Amiga shortcuts; the left Ctrl stays Ctrl, as on the
+A4000's own keyboard, which has only one). Then **Ctrl + left Windows + right Ctrl** is the Amiga
+reset too. The Amiga reset is also in the F11 menu under **System**.
 All keys are also listed in the F11 menu under **Help > Keys**.
 
 ![F11 > Help > Keys](docs/images/help-keys.png)
@@ -195,7 +193,7 @@ menu), **F11**/**F12** close at once. Held arrow keys repeat.
 | System | Kickstart, CPU (always 68040 JIT), CPU speed (full or like a real 68000 to 68060), Pi clock, measured clock and temperature, chipset AGA/ECS, video standard PAL/NTSC, Amiga reset |
 | Memory | Chip RAM, Fast RAM (Zorro III card, 128 MB), Emu68 RAM (the Pi's RAM, about 880 MB) – each free / total |
 | Display | Scanlines, shape, CRT mask, look, size, scale, brightness, gamma, flicker fixer, softening (Soft H/V), HDMI output |
-| Drives | Number of floppy drives, floppy turbo, hard disks DH0–DH3, make a new hard disk |
+| Drives | Number of floppy drives, floppy turbo, hard disks DH0–DH3, the CD drive CD0 (the disc changes at once), make a new hard disk (an .hdf or a folder) |
 | Controller | Amiga port, button mapping (fire, fire 2, jump), autofire, keyboard joystick, mouse speed |
 | Bluetooth | Search for controllers, pair, show paired ones |
 | WLAN | On/off, network (Enter: list of networks, then password), status, address of the file page, network share and its password |
@@ -217,7 +215,7 @@ Below them, the actions:
 
 ![F12 floppy menu](docs/images/menu-f12.png)
 
-Left/Right chooses **DF0** to **DF3** or **RESET**, Up/Down the image, Enter
+Left/Right chooses **DF0**, **DF1** or **RESET**, Up/Down the image, Enter
 inserts it or opens a folder, Backspace goes one folder up. When saving (F11)
 Pi4000 remembers what is in the drives.
 
@@ -229,16 +227,14 @@ these entries:
 
 | Entry | Meaning |
 |---|---|
-| `kickstart_rom_file` | File in `amiga/rom` (`kick31`, `kick13` … or the full name; also WinUAE paths like `C:\…\kick40068.A1200`). `:AROS` = AROS (as shipped), empty = the first Kickstart 3.1 in the folder, `:BUILTIN` = the built-in ROM. Not found = AROS. Details: [docs/SETUP.md](docs/SETUP.md#3-kickstart) |
+| `kickstart_rom_file` | File in `amiga/rom` (`kick31`, `kick13` … or the full name; also WinUAE paths like `C:\…\kick40068.A1200`). Empty = Kickstart 3.1, `:AROS` = AROS |
 | `chipset` | `aga` or `ecs` (`ocs`, `ecs_agnus`, `ecs_denise` run as ECS) |
 | `ntsc` | `false` = PAL (50 Hz), `true` = NTSC (60 Hz) |
 | `chipmem_size` | `1` = 512 KB, `2` = 1 MB, `4` = 2 MB |
 | `bogomem_size` | Slow RAM is added to the Chip RAM |
-| `z3mem_size`, `fastmem_size` | Not used: Fast RAM is always the maximum |
-| `nr_floppies` | Number of floppy drives, 1 to 4 (default 4) |
-| `floppy0` … `floppy3` | Floppy inserted at the start |
-| `hardfile2` | Hard disk image, for example `rw,DH0:amiga/hdf/Work.hdf,0,0,0,512,0,,uae0`. Set it in F11 → Drives |
-| `filesystem2` | Folder as a hard disk, for example `rw,DH0:Work:amiga/hdd/Work,0`. The last number is the boot priority |
+| `z3mem_size` | Zorro III Fast RAM in MB (0, 16, 32, 64, 128); `fastmem_size` is mapped onto it |
+| `floppy0`, `floppy1` | Floppy inserted at the start |
+| `cdimage0` | The disc in the CD drive (a file in `amiga/iso`; WinUAE paths work: the name is looked up in `amiga/iso`) |
 | `bm_*` | Display settings (written when saving) |
 
 The CPU is always Emu68's 68040 JIT; `cpu_*` entries are ignored. All other
@@ -269,46 +265,35 @@ default applies.
 ## Hardware
 
 - **Raspberry Pi 3A+, 3B, 3B+, Zero 2 W** – full support, sound also over the
-  headphone jack
+  headphone jack and USB sound cards; the Zero 2 W also on a TV over composite
+  ([notes](docs/ZERO2W-COMPOSITE-USB-AUDIO.md))
 - **Raspberry Pi 4 / 400** – their own kernel (chosen automatically): SD card,
   USB keyboard and mouse, Bluetooth controllers, WLAN, HDMI sound and USB sound
   cards; USB gamepads and USB sticks are not tested there yet
-- **Raspberry Pi 500** – in development, with a kernel and a card image of its own,
-  see below
+- **Raspberry Pi 500** – experimental, since v1.44, with a kernel of its own
+  (chosen automatically); see below
 
 ### Raspberry Pi 500
 
-Developed and tested on a Raspberry Pi 500 with 8 GB. The aim is to match the Pi 4 and
-400; there are no extra features. Its version number ends in `-500` (F11 shows
-`v1.38-500`).
+Brought to Pi4000 by **Paweł Lenart** and tested by him on a Pi 500 with 8 GB.
+The aim is to match the Pi 4 and 400. Details and technical notes:
+[docs/PI500.md](docs/PI500.md).
 
 | | State on the Pi 500 |
 |---|---|
-| Start, all four cores, SD card, settings, Kickstart ROMs, floppies | Works |
-| HDMI picture, 1080p | Works |
-| PAL at 50 Hz, smooth scrolling | Works, also switching PAL/NTSC in the menu |
+| Start, SD card, settings, Kickstart ROMs, floppies | Works |
+| First start from a new card: the data partition is made | Works (tried with v1.38) |
+| HDMI picture, PAL at 50 Hz, smooth scrolling | Works, also switching PAL/NTSC in the menu (use the HDMI socket next to the power socket) |
 | HDMI sound | Works (48 kHz stereo); longest logged run so far: 32 minutes |
 | Hard disks (`.hdf`) | Making a new one in the menu works; using one is not tested yet |
 | Built-in keyboard, USB mouse, menus | Works |
-| USB hubs, USB sound cards | Built in, not tested yet |
-| RTG (Picasso96) | Not tested yet; 8-bit modes are still missing |
+| USB hubs, USB sound cards, RTG (Picasso96) | Not tested yet; 8-bit RTG modes are still missing |
 | HDMI output (720p, 1080p …) in the menu | No effect: the Pi 500's firmware chooses the resolution |
 | WLAN, Bluetooth, CRT effects | Not yet |
 | Headphone jack | The Pi 500 has none: sound goes to HDMI |
 
-Tried so far: AROS, Kickstart 3.1 (A4000), SysInfo and Pinball Dreams.
-
-The normal image and the releases **do not start on a Pi 500**. Its card is built
-separately, from PowerShell in the source folder:
-
-```powershell
-wsl -d Ubuntu -- bash scripts/wsl-build.sh pi500-amiga
-```
-
-Write the result, `work/out/Pi500-amiga-test.img`, to an SD card. As with
-the other Pis, the first start makes the data partition **PI4000**, as large as the card
-allows, and then shows the welcome window. Connect the monitor to the HDMI port next to the power socket.
-Progress, open points and technical notes: [docs/PI500.md](docs/PI500.md).
+Tried so far: AROS, Kickstart 3.1 (A4000), SysInfo, Pinball Dreams and Pinball Fantasies. Only the
+Pi 500 is meant: a Raspberry Pi 5 does not start with this image.
 
 ## Status
 
@@ -319,18 +304,18 @@ Pi4000 is in development. Known limitations are listed in
 
 ## Building it yourself
 
-On Windows with WSL (Ubuntu), from PowerShell in the source folder:
+You need an AArch64 cross compiler (`aarch64-linux-gnu-gcc`), `cmake`,
+`mtools`, `parted`, `dosfstools` and `device-tree-compiler`. Step by step,
+also on Windows (WSL): [docs/BUILDING.md](docs/BUILDING.md); setting up the card:
+[docs/SETUP.md](docs/SETUP.md).
 
-```powershell
-wsl -d Ubuntu -- bash scripts/wsl-build.sh setup
+```sh
+PI=3 scripts/build-kernel.sh                         # kernel for Pi 3 / Zero 2 W
+PI=4 scripts/build-kernel.sh                         # kernel for Pi 4 / 400
+PI=500 scripts/build-kernel.sh                       # kernel for Pi 500
+scripts/build-initramfs.sh work/amiga/rom/kick31.rom # built-in default ROM
+scripts/make-image.sh                                # SD image into work/out/
 ```
-```powershell
-wsl -d Ubuntu -- bash scripts/wsl-build.sh image
-```
-
-The first command installs the tools, once. The second one builds both kernels
-and the SD image into `work/out/`. Linux, single steps, options, tests and
-troubleshooting: [docs/BUILDING.md](docs/BUILDING.md).
 
 The default configuration is in `image/config/A4000.uae`; when building it is
 also embedded into the kernel (`scripts/gen-default-cfg.py`), the version number
@@ -348,6 +333,10 @@ Pi4000 stands on the shoulders of these projects:
 - **UAE / WinUAE** – Bernd Schmidt, Toni Wilen and the UAE authors
 - **TinyUSB** – Ha Thach and contributors (USB, MIT)
 - **EMU68AGA Bare Metal** – Future Retro Fusion (bare-metal integration)
+- **ODFileSystem** – Stefan Reinauer (CD file system in `amiga/hdd/tools/cd-rom`,
+  BSD-2-Clause)
+- **AmiTCP_NG** – Andy Taylor (MW0MWZ), based on AmiTCP/IP 3.0b2 by the AmiTCP/IP
+  Group (TCP/IP stack in `amiga/hdd/tools/wifi`, unchanged, with source, GPL-2.0)
 
 Please support the original projects directly:
 [AGA-Storm](https://astair86.itch.io/aga-storm) ·
@@ -356,6 +345,16 @@ Please support the original projects directly:
 
 Special thanks to **Gennaro gtv3000** for kernel and joypad tests during the
 EMU68AGA development.
+
+Special thanks to **Paweł Lenart** for bringing Pi4000 to the
+[Raspberry Pi 500](docs/PI500.md) and for the fix that lets the A4000's own
+Kickstart 3.1 start.
+
+Special thanks to **nobody** from the [English Amiga Board](https://eab.abime.net/)
+for the [faster chipset core](docs/CHIPSET-SPEED-NOTES.md), the
+[faster sprites](docs/SPRITE-SPEED-NOTES.md) and the
+[Pi Zero 2 W work](docs/ZERO2W-COMPOSITE-USB-AUDIO.md): composite TV output,
+USB sound and PC gameport sticks.
 
 All licences and notices of the original projects are kept: see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [LICENSE-FRF.md](LICENSE-FRF.md),

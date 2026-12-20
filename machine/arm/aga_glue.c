@@ -3854,6 +3854,13 @@ void aga_chipset_main(void)
                 static uint32_t skip_logs;
                 if (skip_logs < 40) { skip_logs++; kprintf("[AGA] Bilder auslassen: %s\n", want ? "an (Pi zu langsam)" : "aus"); }
             }
+            /* 2W_Amiga: while skipping is on, leave out only a frame that is
+               needed: the next one when this one ended more than 1/8 frame
+               (2.5 ms) late. On, the core skipped every other frame however
+               little was missing - Jim Power at 1300 MHz drew 22 ms frames
+               (2 ms over) and showed 25 of 50; now about 2 of 3 or 3 of 4.
+               The core still never skips two in a row (SKIP_RUN_MAX). */
+            if (skip_want) aga_set_frame_skip(aga, behind_t > ticks_per_frame / 8);
             aga_diag_set(AGA_D_FRAMES_SKIPPED, aga_frames_skipped(aga));
         }
         if (now_ticks > next_ticks + resync_ticks) {

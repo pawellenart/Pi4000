@@ -13,6 +13,8 @@ P="-i $IMG@@$((8192*512))"
 mmd $P ::pi4000 ::pi4000/daten ::pi4000/daten/amiga ::pi4000/daten/amiga/rom ::pi4000/daten/amiga/hdf ::pi4000/daten/amiga/hdd ::pi4000/daten/amiga/hdd/RTG
 mcopy $P ../../image/roms/aros-rom.bin ../../image/roms/aros-ext.bin ::pi4000/daten/amiga/rom/
 mcopy $P ../../image/bm-amiga.ini ::pi4000/daten/amiga/hdd/RTG/
+mcopy -s $P ../../image/hdd/tools ::pi4000/daten/amiga/hdd/        # v1.43: ~180 entries, 8 levels deep
+SEEDN=$(mdir $P -/ -b ::pi4000/daten | grep -vc "/$" || true)
 "$T/t" "$IMG" ${2:-}
 parted -s "$IMG" unit s print | tail -4
 START=$(parted -s -m "$IMG" unit s print | awk -F: '$1==2{print $2}' | tr -d s)

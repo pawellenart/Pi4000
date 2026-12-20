@@ -7,7 +7,6 @@ enable_gic=0
 avoid_warnings=1
 enable_uart=1
 core_freq=250
-hdmi_force_hotplug=1
 gpu_mem=32
 temp_soft_limit=70
 
@@ -26,6 +25,19 @@ hdmi_pixel_freq_limit=75000000
 hdmi_group=0
 hdmi_mode=0
 
+# Composite (CRT TV), v1.40: on a Zero 2 W with no HDMI screen found at
+# power-on the firmware drives the TV output instead (the "TV" pad).
+# The Pi 3 and Pi 4 keep HDMI forced on (hdmi_force_hotplug below); for
+# composite on a Pi 3 (the 3.5 mm jack's video ring) delete that line under
+# [pi3]. Progressive, like a real Amiga:
+#   sdtv_mode=18  PAL  288p 50 Hz      sdtv_mode=16  NTSC 240p 60 Hz
+#   sdtv_mode=2   PAL  576i            sdtv_mode=0   NTSC 480i
+# Pi4000 sets 18/16 itself when PAL/NTSC is switched (F11 -> System). Keep it
+# to one line here. HDMI screen not found because it was off? Switch it on
+# before the Pi, or put hdmi_force_hotplug=1 under [all] (then never composite).
+sdtv_mode=18
+sdtv_aspect=1
+
 # Kickstart ROM (+ optional boot ADF) handed to Emu68 as initramfs.
 # Made by: scripts/build-initramfs.sh
 # Path: work/build/initramfs (make-image.sh copies it as initramfs)
@@ -43,6 +55,7 @@ include floppy.txt
 # Pi 3, 3+, 3A+, Zero 2 W  -> VideoCore IV kernel
 [pi3]
 kernel=kernel-pi3.img
+hdmi_force_hotplug=1
 [pi02]
 kernel=kernel-pi3.img
 
@@ -50,5 +63,18 @@ kernel=kernel-pi3.img
 [pi4]
 kernel=kernel-pi4.img
 max_framebuffers=2
+hdmi_force_hotplug=1
+
+# Pi 500 (v1.44, contributed by Pawel Lenart, docs/PI500.md) -> its own kernel.
+# The firmware chooses the resolution; the hdmi_ lines above do nothing here.
+[pi500]
+kernel=kernel-pi500.img
+initramfs initramfs followkernel
+os_check=0
+max_framebuffers=2
+framebuffer_depth=16
+enable_uart=1
+enable_rp1_uart=1
+pciex4_reset=0
 
 [all]

@@ -119,6 +119,14 @@ https://aros.sourceforge.io/license.html; the licence text and acknowledgements
 (`LICENSE`, `ACKNOWLEDGEMENTS`) are included on the drive.
 Pi4000 starts with it out of the box.
 
+## Raspberry Pi 500 support (`machine/arm/pi500*`, `machine/pi500`, `docs/PI500.md`)
+
+Contributed by Paweł Lenart (https://github.com/pawellenart/Pi4000). MIT licence,
+except `pi500_hdmi.h`, `pi500_hvs.h` and `pi500_sound.h`: GPL-2.0-only, as their
+headers say (`SPDX-License-Identifier`). The device tree
+`bcm2712-rpi-500.dtb` and the overlay `bcm2712d0.dtbo` in the image come from
+Raspberry Pi's firmware repository, like the other `.dtb` files there.
+
 ## stb_image (`machine/arm/ext/stb_image.h`)
 
 PNG/JPEG decoder by Sean Barrett, version 2.34, for your own start picture
@@ -131,3 +139,56 @@ The recommended up-case table from Microsoft's exFAT specification
 (section 7.2.5.1), as Windows and mkfs.exfat write it. Pi4000 writes it when
 making the data partition. The table is a pure mapping of Unicode characters to
 their capital letters (checksum 0xE619D30D).
+
+## ODFileSystem (`image/hdd/tools/cd-rom/L`, in the image `amiga/hdd/tools/cd-rom`)
+
+CD file system for AmigaOS by Stefan Reinauer, version 1.0.0-rc1, the
+binaries `ODFileSystem` and `ODFileSystem020` from `ODFileSystem.lha`
+(https://github.com/reinauer/ODFileSystem, also on Aminet `disk/cdrom`),
+with its read-me. One change (`tools/cdrom/make_folder.py`): its ExAll()
+`eac_MatchFunc` hook got the ExAllData in a2 and the type in a1, the other way
+round from dos.library's autodoc, so Workbench 3.1 showed CD drawers empty;
+two instructions of its hook wrapper are swapped. Everything else unchanged. Licence (BSD-2-Clause), also on the
+drive as `L/ODFileSystem-LICENSE.txt`:
+
+```
+Copyright (c) 2026 Stefan Reinauer
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## AmiTCP_NG (`image/hdd/tools/wifi/AmiTCP_NG`, in the image `amiga/hdd/tools/wifi/AmiTCP_NG`)
+
+TCP/IP stack for AmigaOS (bsdsocket.library and commands), version 4.1.8,
+by Andy Taylor (MW0MWZ), based on AmiTCP/IP 3.0b2 (the AmiTCP/IP Group) and
+4.4BSD-Lite networking code. https://github.com/MW0MWZ/AmiTCP_NG
+
+Licence: GNU General Public License version 2 – the full text is next to the
+program as `AmiTCP_NG/COPYING`, the copyright notices as
+`AmiTCP_NG/COPYRIGHTS`. The release archive `AmiTCP_NG-v4.1.8.lha` is shipped
+unpacked and **unchanged**; its complete source (the repository at tag
+`v4.1.8`) is shipped with it as `AmiTCP_NG/Source/AmiTCP_NG-4.1.8-src.tar.gz`.
+It is a separate program: Pi4000 only copies it onto the card, and the Amiga
+installs it when the user double-clicks `WiFi-Install`. Pi4000's own files
+in that folder (`WiFi-Install`, `NetInterfaces/uaenet`, `Startup/`, the
+read-mes and icons) are part of Pi4000.

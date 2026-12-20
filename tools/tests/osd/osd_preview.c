@@ -19,6 +19,10 @@ int bm_wlan_count(void){return 5;} const bm_wlan_net_t *bm_wlan_net(int i){retur
 int bm_wlan_state(void){return BM_WLAN_CONNECTED;} const char *bm_wlan_ssid(void){return "FRITZ!Box 7590 XY";}
 int bm_net_ip(char *o){strcpy(o,"192.168.178.42");return 1;} const char *bm_net_smb_password(void){return "amiga";} int bm_wlan_cfg_on(void){return 1;}
 const char *bm_wlan_error(void){return "";} int bm_wlan_scanning(void){return 0;}
+/* DH1's choice list (level 13), with a name too long for the window */
+static const char *hc[]={"Off","[Games]","[Mods]","MyOS39.hdf","[OS31]","ProTracker-SimpleTracker-v0.13-RTG-Edition.hdf","[tools]","WB31.hdf","WHD_Games.hdf"};
+int bm_osd_hd_choices(void){return 9;} int bm_osd_hd_get(int u){(void)u;return 0;}
+void bm_osd_hd_choice_text(int i,char*b,int n){ int k=0; const char*s=hc[i%9]; while(s[k]&&k<n-1){b[k]=s[k];k++;} b[k]=0; }
 static uint32_t img[800*286];
 static void dump(const char *fn, int sx, int sy){
   FILE *f=fopen(fn,"wb"); fprintf(f,"P6 %d %d 255\n",800*sx,286*sy);
@@ -30,7 +34,7 @@ int main(int argc,char**argv){
   g_en=lang;
   for(int i=0;i<800*286;i++) img[i]=0xFF606060;
   struct osd_fb f={0}; f.d=img; f.pitch=800; f.sx=1; f.sy=1; f.bw=800; f.bh=286; f.x0=80; f.y0=15; f.w=640; f.h=256;
-  osd_open=1; if(lvl==7){ osd_direct=4; welcome_mb=30419; help_page=cat; } else if(lvl==8){ osd_direct=3; welcome_mb=30419; } else if(lvl==10){ osd_direct=5; } else if(lvl==11){ osd_direct=6; wl_row=row; } else if(lvl==12){ osd_direct=7; strcpy(wl_ssid,"FRITZ!Box 7590 XY"); strcpy(wl_pw,"geheim#123"); wl_pwlen=10; } else if(lvl==9){ osd_direct=1; flp_drive=cat; flp_row=row; } else { osd_show(lvl, lvl? OI_CAT_SYSTEM+cat : 0, row); if(!lvl) osd_row=cat; }
+  osd_open=1; if(lvl==7){ osd_direct=4; welcome_mb=30419; help_page=cat; } else if(lvl==8){ osd_direct=3; welcome_mb=30419; } else if(lvl==10){ osd_direct=5; } else if(lvl==11){ osd_direct=6; wl_row=row; } else if(lvl==13){ osd_show(1, OI_CAT_DRIVES, 1); osd_pick=1; osd_pick_row=row; } else if(lvl==12){ osd_direct=7; strcpy(wl_ssid,"FRITZ!Box 7590 XY"); strcpy(wl_pw,"geheim#123"); wl_pwlen=10; } else if(lvl==9){ osd_direct=1; flp_drive=cat; flp_row=row; } else { osd_show(lvl, lvl? OI_CAT_SYSTEM+cat : 0, row); if(!lvl) osd_row=cat; }
   osd_draw(&f);
   if(getenv("OSD_MEAS")){ struct osd_meas m={1<<30,1<<30,-(1<<30),-(1<<30),0}; struct osd_fb g=f; g.m=&m; osd_draw(&g);
     printf("%s %d %d\n",argv[5]?argv[5]:"o",m.x1-m.x0,m.y1-m.y0); }

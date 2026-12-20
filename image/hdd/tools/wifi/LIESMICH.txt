@@ -1,0 +1,71 @@
+NETZWERK FUER DEN AMIGA UEBER DAS WLAN DES PI (Pi4000)
+======================================================
+
+Pi4000 hat eine Netzwerkkarte fuer den Amiga: uaenet.device, Einheit 0 -
+derselbe Name wie in WinUAE. Sie geht ueber das WLAN des Pi ins Netz.
+Pi4000 ist dabei ein kleiner Router wie das "slirp" von WinUAE:
+
+  Amiga        10.0.2.15        (bekommt er per DHCP)
+  Gateway      10.0.2.2
+  Nameserver   10.0.2.3         (fragt den Nameserver des WLANs)
+  Netzmaske    255.255.255.0
+
+Der Amiga kommt damit ins Internet und ins Heimnetz (Web, FTP, Mail,
+IRC, ping ...). Von aussen ist er nicht erreichbar - wie hinter einem
+Router ohne Portfreigaben.
+
+VORAUSSETZUNG
+-------------
+WLAN im Menue einrichten: F11 -> WLAN -> Netzwerk waehlen, Passwort.
+Der Status muss "verbunden" zeigen.
+
+SO GEHT'S
+---------
+1. Den Ordner "tools" als Laufwerk einbinden: F11 -> Laufwerke -> DH1
+   (oder ein freies DH) -> [tools], dann Speichern (Neustart).
+2. Auf der Workbench das Laufwerk "tools" oeffnen, darin "wifi".
+3. Doppelklick auf "WiFi-Install". Fertig.
+Danach kann das DH-Laufwerk wieder auf "Aus".
+
+Was das Skript macht:
+- OS 3.2 (Roadshow ist dabei): nur die Schnittstelle einrichten.
+- Kein TCP/IP-Stack da (OS 3.1, OS 3.9 ohne eingerichtetes Genesis):
+  AmiTCP_NG installieren - frei, ohne Zeitlimit, GPL (Ordner AmiTCP_NG,
+  mit Quelltext). Es kommt nach SYS:AmiTCP, LIBS: und C:.
+- Ein anderer Stack (Genesis, Miami ...): er fragt, ob AmiTCP_NG dazu
+  soll; sonst den eigenen Stack von Hand einrichten (siehe unten).
+- DEVS:NetInterfaces/uaenet schreiben (DHCP).
+- Einen Block "Pi4000-WiFi" an S:User-Startup anhaengen: das Netz
+  startet dann bei jedem Start von selbst.
+- Das Netz gleich starten. Test in der Shell: ping aminet.net
+
+FUER BASTLER: VON HAND
+----------------------
+Roadshow (OS 3.2) oder AmiTCP_NG:
+  copy NetInterfaces/uaenet DEVS:NetInterfaces/
+  AddNetInterface DEVS:NetInterfaces/uaenet
+  (in S:User-Startup dieselbe Zeile, damit es bei jedem Start kommt)
+AmiTCP_NG selbst: der Ordner AmiTCP_NG enthaelt das unveraenderte
+Archiv mit dessen eigenem Installer (Install-AmiTCP_NG, braucht das
+Programm "Installer"). Danach wie oben.
+Genesis (OS 3.9): im Genesis-Assistenten als Treiber "uaenet.device",
+Einheit 0, und DHCP waehlen.
+Jeder andere Stack: SANA-II-Geraet uaenet.device, Einheit 0, Ethernet,
+DHCP - oder fest: Adresse 10.0.2.15, Maske 255.255.255.0,
+Gateway 10.0.2.2, Nameserver 10.0.2.3.
+Rueckgaengig: den Block ";BEGIN Pi4000-WiFi" ... ";END Pi4000-WiFi" aus
+S:User-Startup loeschen; DEVS:NetInterfaces/uaenet loeschen.
+
+INHALT
+------
+WiFi-Install              das Installationsskript (AmigaDOS, per IconX)
+NetInterfaces/uaenet      die Schnittstelle (Roadshow/AmiTCP_NG-Format)
+Startup/                  der Block fuer S:User-Startup, die Kennung
+                          LIBS:AmiTCP_NG.version
+AmiTCP_NG/                AmiTCP_NG 4.1.8 von Andy Taylor (MW0MWZ), auf
+                          Grundlage von AmiTCP/IP 3.0b2 - GNU GPL Version 2,
+                          siehe AmiTCP_NG/COPYING; unveraendert, Quelltext
+                          in AmiTCP_NG/Source.
+                          https://github.com/MW0MWZ/AmiTCP_NG
+
+Mehr: https://github.com/simplemusic-repo/Pi4000/blob/main/docs/NETWORK.md

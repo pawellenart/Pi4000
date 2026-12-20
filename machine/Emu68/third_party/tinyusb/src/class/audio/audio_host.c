@@ -671,7 +671,7 @@ static bool audioh_stream_set_freq(tuh_audio_stream_t *s, tuh_xfer_cb_t complete
       request.bRequest                    = AUDIO10_CS_REQ_SET_CUR;
       request.wValue                      = tu_htole16(tu_u16(AUDIO10_EP_CTRL_SAMPLING_FREQ, 0));
       request.wIndex                      = tu_htole16(rate_source->control_id);
-      request.wLength                     = 3;
+      request.wLength                     = tu_htole16(3);
       break;
   #endif
   #if CFG_TUH_AUDIO_PROTOCOLS & TUH_AUDIO_PROTOCOL_UAC2
@@ -682,7 +682,7 @@ static bool audioh_stream_set_freq(tuh_audio_stream_t *s, tuh_xfer_cb_t complete
       request.bRequest                    = AUDIO20_CS_REQ_CUR;
       request.wValue                      = tu_htole16(tu_u16(AUDIO20_CS_CTRL_SAM_FREQ, 0));
       request.wIndex                      = tu_htole16(tu_u16(rate_source->control_id, _audioh_itf[s->idx].ac_itf_num));
-      request.wLength                     = 4;
+      request.wLength                     = tu_htole16(4);
       ctrl[3]                             = (uint8_t)(sample_rate >> 24);
       break;
   #endif
@@ -2036,6 +2036,9 @@ bool tuh_audio_configure(uint8_t dev_idx, uint8_t stream_idx, uint8_t config_idx
   return audioh_stream_open_ep(s);
 }
 
+// 2W_Amiga: which step of a start fails, on the kernel log (Pi4000 log.txt)
+extern void kprintf(const char *format, ...);
+
 // Start endpoint transfers after the alternate setting and sampling frequency
 // are both active.
 static bool audioh_stream_start_xfer(tuh_audio_stream_t *s) {
@@ -2059,6 +2062,11 @@ static void audioh_stream_start_done(tuh_audio_stream_t *s, tusb_xfer_result_t r
 
 static void audioh_stream_start_xfers(tuh_audio_stream_t *s) {
   const tusb_xfer_result_t result = audioh_stream_start_xfer(s) ? XFER_RESULT_SUCCESS : XFER_RESULT_FAILED;
+  if (result != XFER_RESULT_SUCCESS) {
+    const audioh_as_config_t *as = audioh_stream_active_as(s);
+    kprintf("[USB-AUDIO] step 3: first isochronous transfer not taken (ep %02x, %u bytes max, addr %u)\n",
+            as->ep_addr, as->ep_size, s->daddr);
+  }
   audioh_stream_start_done(s, result);
 }
 
@@ -2077,6 +2085,15 @@ static void audioh_stream_start_set_freq_complete(tuh_xfer_t *xfer) {
   }
   if (xfer->result != XFER_RESULT_SUCCESS) {
     TU_LOG_DRV("  AUDIO set sampling frequency failed: result=%u\r\n", xfer->result);
+    kprintf("[USB-AUDIO] step 2: SET_CUR sampling frequency refused (result %u)\n", (unsigned)xfer->result);
+    #if CFG_TUH_AUDIO_PROTOCOLS & TUH_AUDIO_PROTOCOL_UAC1
+    // 2W_Amiga: many UAC1 dongles stall this request and play at their own
+    // default rate all the same - go on instead of giving up
+    if (_audioh_itf[s->idx].protocol == AUDIO_INT_PROTOCOL_CODE_V1) {
+      audioh_stream_start_xfers(s);
+      return;
+    }
+    #endif
     audioh_stream_start_done(s, xfer->result);
     return;
   }
@@ -2117,6 +2134,7 @@ static void audioh_stream_start_complete(tuh_xfer_t *xfer) {
   }
   if (xfer->result != XFER_RESULT_SUCCESS) {
     TU_LOG_DRV("  AUDIO SET_INTERFACE activate failed: result=%u\r\n", xfer->result);
+    kprintf("[USB-AUDIO] step 1: SET_INTERFACE refused (result %u)\n", (unsigned)xfer->result);
     audioh_stream_start_done(s, xfer->result);
     return;
   }

@@ -63,6 +63,15 @@ beginio_stub:
         jsr     dev_beginio
         addq.l  #8,%sp
         rts
+| v1.42: a VERTB interrupt server for the CD drive's change interrupts.
+| a1 = is_Data (the device); d0 = 0 (Z set): the next server runs too.
+        .globl  cd_vbl_stub
+cd_vbl_stub:
+        move.l  %a1,-(%sp)
+        jsr     cd_vbl
+        addq.l  #4,%sp
+        moveq   #0,%d0
+        rts
 abort_stub:
         move.l  %a1,-(%sp)
         jsr     dev_abort
@@ -71,7 +80,7 @@ abort_stub:
 
         .section .rodata
 devname:  .asciz "bmhd.device"
-idstring: .asciz "bmhd.device 1.0 (07.12.2026) BM-Amiga\r\n"
+idstring: .asciz "bmhd.device 1.1 (20.12.2026) Pi4000\r\n"
 
         .section .endskip,"a"
 endskip:

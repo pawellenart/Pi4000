@@ -19,6 +19,15 @@
 #define CFG_TUH_MIDI 4
 #define CFG_TUH_MIDI_STREAM_API 0
 #define CFG_TUH_MSC_MAXLUN 1
+/* 2W_Amiga: a USB sound card (frf_tinyusb_audio.c). One device, UAC 1 and 2.
+ * The stream FIFO holds ~11 ms at 44.1 kHz 16-bit stereo. */
+#define CFG_TUH_AUDIO 1
+#define CFG_TUH_AUDIO_MAX 1
+#define CFG_TUH_AUDIO_PROTOCOLS 3
+#define CFG_TUH_AUDIO_STREAM_BUFSIZE 2048
+/* 2W_Amiga: hub + keyboard + stick + pad + sound card (with its own HID)
+ * came close to hcd_dwc2's default 16 open endpoints (EP0s included) */
+#define CFG_TUH_DWC2_ENDPOINT_MAX 32u
 #define CFG_TUSB_MEM_ALIGN __attribute__((aligned(64)))
 #define CFG_TUSB_DEBUG 0
 #define CFG_TUH_DWC2_DMA_ENABLE 1

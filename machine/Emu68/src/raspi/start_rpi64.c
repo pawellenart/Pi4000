@@ -247,6 +247,31 @@ static void draw_logo_rgb(uint32_t start_x, uint32_t start_y, uint32_t scale, ui
         }
     }
 }
+
+#ifdef FRF_VIRTUAL_AGA
+/* 2W_Amiga: the start picture stretched to any size (nearest pixel) - on a
+   composite TV (720x576) the whole-number scale above came out 1, a small
+   400x267 picture in the middle of the tube. 0 = drawn. */
+static int draw_logo_rgb_fit(uint32_t lx, uint32_t ly, uint32_t lw, uint32_t lh)
+{
+    uint16_t *img = tlsf_malloc(tlsf, (size_t)LOGO_AGA_RGB_WIDTH * LOGO_AGA_RGB_HEIGHT * 2u);
+    if (!img || !lw || !lh) { if (img) tlsf_free(tlsf, img); return -1; }
+    uint32_t o = 0, end = LOGO_AGA_RGB_WIDTH * LOGO_AGA_RGB_HEIGHT;
+    for (uint32_t i = 0; i + 1 < LOGO_AGA_RGB_LEN; i += 2) {
+        uint32_t n = logo_aga_rgb[i];
+        uint16_t c = LE16(logo_aga_rgb_pal[logo_aga_rgb[i + 1]]);
+        while (n-- && o < end) img[o++] = c;
+    }
+    while (o < end) img[o++] = 0;
+    for (uint32_t y = 0; y < lh; y++) {
+        const uint16_t *src = img + (y * LOGO_AGA_RGB_HEIGHT / lh) * LOGO_AGA_RGB_WIDTH;
+        uint16_t *p = (uint16_t *)((uintptr_t)framebuffer + pitch * (ly + y)) + lx;
+        for (uint32_t x = 0; x < lw; x++) p[x] = src[x * LOGO_AGA_RGB_WIDTH / lw];
+    }
+    tlsf_free(tlsf, img);
+    return 0;
+}
+#endif
 #endif
 
 /* EMU68AGA RC6 pre-boot POST overlay.
@@ -1408,6 +1433,14 @@ void display_logo()
         if (lw > sz.width) lw = sz.width;
         uint32_t lx = (sz.width > lw) ? (sz.width - lw) / 2 : 0;
         uint32_t ly = (sz.height > lh) ? (sz.height - lh) / 2 : 0;
+#ifdef FRF_VIRTUAL_AGA
+        /* 2W_Amiga: on the composite TV the picture fills the whole screen */
+        extern int aga_composite(void);
+        if (aga_composite() && draw_logo_rgb_fit(0, 0, sz.width, sz.height) == 0) {
+            dots_place(sz.width / 2u, sz.height * 7u / 8u, sz.height, par_n, par_d);
+        } else
+#endif
+        {
         draw_logo_rgb(lx, ly, sc, hfp);
         /* progress bar: two thirds of the picture's width, below it */
         pb_w = lw * 2u / 3u;
@@ -1418,6 +1451,7 @@ void display_logo()
         pb_draw();
         dots_place(sz.width / 2u, ly + lh + sz.height / 16u < sz.height - sz.height / 30u ?
                                   ly + lh + sz.height / 16u : sz.height - sz.height / 30u, sz.height, par_n, par_d);
+        }
         }
         tlsf_free(tlsf, emu68logo);
 #if defined(PISTORM_ANY_MODEL)

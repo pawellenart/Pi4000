@@ -338,6 +338,26 @@ static void second_line(void)
     put(l);
 }
 
+/* v1.44: 68k code that rewrites itself (M68k_Translator.c smc_*): written
+   only in the seconds it happens */
+static void jit_lines(void)
+{
+    char b[200], *p;
+    {   /* v1.44: 68k code that rewrites itself (M68k_Translator.c smc_*) */
+        extern volatile uint32_t bm_smc_marks, bm_smc_hot_units, bm_smc_dropped;
+        static uint32_t m0, h0, d0;
+        uint32_t m = bm_smc_marks, h = bm_smc_hot_units, d = bm_smc_dropped;
+        if (m != m0 || h != h0 || d != d0) {
+            p = lstr(b, "          JIT: veraenderbarer Code - neue Stellen "); p = num(p, m - m0, 1);
+            p = lstr(p, ", einzeln uebersetzt "); p = num(p, h - h0, 1);
+            p = lstr(p, ", verworfen "); p = num(p, d - d0, 1);
+            *p++ = '\r'; *p++ = '\n'; *p = 0;
+            put(b);
+            m0 = m; h0 = h; d0 = d;
+        }
+    }
+}
+
 /* the events, then what the kernel printed (support_rpi.c keeps it):
    where a start stops is in there */
 extern char bm_klog_head[65536], bm_klog_tail[65536];
@@ -435,6 +455,7 @@ void bm_log_service(void)
         next_sec += hz;
         drain();
         second_line();
+        jit_lines();
     }
     if (t >= next_write || log_force) {
         log_force = 0;

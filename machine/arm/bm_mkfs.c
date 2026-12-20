@@ -187,7 +187,7 @@ static int add_partition(uint32_t card, uint32_t *start, uint32_t *len)
 
 /* ---- copying the starter files ------------------------------------------------ */
 
-#define CP_MAX 256
+#define CP_MAX 1024   /* v1.43: amiga/hdd/tools brings ~180 entries */
 struct cp_ent { char path[160]; uint32_t size; uint8_t dir; };
 static struct cp_ent *cp;
 static int ncp;

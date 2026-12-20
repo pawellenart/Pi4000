@@ -1,0 +1,2369 @@
+; =============================================================================
+;  Install-AmiTCP_NG  --  Commodore/Amiga Installer script for the AmiTCP_NG
+;                         open TCP/IP stack (a drop-in bsdsocket.library).
+;
+;  AmiTCP_NG. Copyright (C) 2026 Andy Taylor (MW0MWZ). GPL v2 (see COPYING).
+;  $VER: Install-AmiTCP_NG 2.1
+;
+;  At startup you choose one of three actions:
+;
+;    * Install ....... put AmiTCP_NG on this machine. Two methods are chosen
+;                      automatically from what is already present:
+;                        - UPGRADE: an existing bsdsocket.library (e.g. a Roadshow
+;                          demo) is backed up and replaced by AmiTCP_NG, and our own
+;                          Roadshow-compatible commands (Online, AddNetInterface,
+;                          ShowNetStatus, ...) are installed over the existing ones
+;                          (originals backed up to C:<name>.orig). This is required:
+;                          Roadshow's own config tools drive AmiTCP_NG down a path
+;                          that hangs, so the command set must be ours too. No time
+;                          limit; your interface configuration is left untouched.
+;                        - FULL INSTALL: no stack is present, so we install the
+;                          library AND our complete set of Roadshow-compatible
+;                          commands, a Network-Startup script and example configs.
+;    * Uninstall ..... roll back: restore the library and commands we backed up,
+;                      or -- for a full install -- remove what we added.
+;    * Preview ....... show exactly what an install would do, changing nothing.
+;
+;  You also choose WHERE the AmiTCP drawer (its configuration + host database) is
+;  created; it need not live on the boot disk.
+; =============================================================================
+
+; @app-name is the Installer's own variable and it is NOT reliably ours: an install
+; reported the completion trailer as "Test App ... Work drawer" despite this line, so
+; the Installer clearly keeps its own notion of the app name somewhere we do not set.
+; Anything that must actually say AmiTCP_NG uses #app below instead -- in particular
+; the (startup) tag, which is written into S:User-Startup as ";BEGIN <name>" and is how
+; a later upgrade finds and replaces that block. Getting that name from a variable the
+; Installer might override would tag a stranger's name into the user's startup file.
+(set @app-name "AmiTCP_NG")
+(set #app      "AmiTCP_NG")
+
+(set #lib-source    "data/Libs/bsdsocket.library")
+; usergroup.library -- the user/group/account library Roadshow also ships. It is a
+; separate library from the stack (nothing in it is networking), but it travels with
+; us for the same reason the commands do: installing over Roadshow otherwise TAKES IT
+; AWAY from whatever was using it. Backed up and restored exactly like the stack
+; library, because it is the same kind of object from the user's point of view.
+(set #ug-source     "data/Libs/usergroup.library")
+
+; Accumulates "we backed X up as X.orig" lines for the closing message. Defined here
+; rather than only in P_Upgrade because P_InstallUserGroup appends to it and is called
+; from all three install paths -- two of which never set it.
+(set #backup-note "")
+; How many of the user's own commands were moved aside -- a COUNT, not a list. The
+; requester shows about 13 lines and cannot scroll, and a Roadshow machine can
+; displace twenty-odd commands: listing them pushed everything after off the
+; bottom, including where the AmiTCP drawer went.
+(set #backup-count 0)
+(set #nstart-source "data/S/Network-Startup")
+(set #db-source     "data/db")
+(set #tools-source  "data/C")
+
+; Project version + our-own-install marker. The marker lives in LIBS: (always assigned,
+; so it is detectable before any AmiTCP: assign exists), is written by EVERY install
+; path, and removed by Uninstall. Its presence means "an AmiTCP_NG install is already
+; here" (vs a foreign stack such as Roadshow); its content records the installed
+; version. build-release.sh injects the real version into #ng-version.
+(set #ng-version "4.1.8")
+
+; Which CPU build THIS archive carries. build-release.sh stamps it, exactly as it
+; does #ng-version above. 0 = the plain 68000 build, which runs on every Amiga.
+;
+; SINCE 4.1.6 THIS IS ALWAYS 0 and the gate below never fires: we ship ONE
+; archive, built for 68000, and the stack chooses its CPU-dependent code paths at
+; run time from AttnFlags instead. The -68020 and -68040 variants were dropped
+; because compiling for those processors was tested and did not make the stack
+; faster, so the variants only ever added a way to install the wrong one.
+;
+; The check is KEPT, inert, on purpose. It costs nothing, and what it guards
+; against is not recoverable by the user: the installer writes a command into
+; S:User-Startup, so a build the CPU cannot run does not fail politely the first
+; time you use the network -- it Gurus on the NEXT BOOT, before you can reach
+; Uninstall, and the machine needs rescue media. If a CPU-specific archive is
+; ever reintroduced, stamping this is all that has to be remembered.
+(set #ng-cpu 0)
+
+; Is this a PRE-RELEASE (beta) archive? build-release.sh stamps this to 1 for any
+; version carrying a -beta suffix, exactly as it stamps #ng-version and #ng-cpu, so
+; it cannot be left on for a real release or forgotten for a test build.
+;
+; When it is set the installer says so, in terms, and requires the user to accept
+; it before anything is touched. The default answer is NO -- which also means a
+; Novice run, where the Installer takes every default itself, stops here rather
+; than quietly putting a test build on somebody's working machine.
+(set #ng-prerelease 0)
+
+(set #ng-marker  "LIBS:AmiTCP_NG.version")
+
+; A sentinel that ONLY a full install writes (and uninstall removes). Uninstall uses it
+; to positively identify a full install of ours before deleting the library + commands,
+; so it never mistakes an upgrade's restored originals (which never create this file) for
+; our install. The name is unmistakably ours, so it cannot pre-exist from another source.
+(set #fullinstall-marker "SYS:Storage/AmiTCP_NG-fullinstall")
+
+; A drawer holding one empty file per command WE put into C:. Written by every
+; install path, read by Uninstall.
+;
+; This exists because the Installer cannot read a list back out of a text file,
+; but it CAN foreach over a drawer. Without it, Uninstall had to enumerate the
+; CURRENT archive's data/C -- which is only the right list if you uninstall with
+; exactly the archive you installed with. Uninstall with a different version and
+; commands we installed are left behind, and worse, the user's own <name>.orig
+; is never renamed back: their original is stranded permanently, and the backup
+; guard then stops any future install from ever backing that name up again.
+;
+; It also tells P_UpgradeOurs which names are NEW in this release -- the ones
+; not yet in here -- so it can back those up without filing our own binaries
+; from the previous release as if they were the user's.
+(set #manifest "SYS:Storage/AmiTCP_NG-installed")
+
+; The same record, for the releases that shipped before the manifest existed: one
+; empty file per command name that AmiTCP_NG v4.1.5 and earlier put into C:.
+;
+; Without this the manifest is useless on the only machines that matter for an
+; upgrade -- the ones already running AmiTCP_NG. They have our marker and no
+; manifest, so "is this name one of ours?" has no answer, and both available
+; answers are wrong: assume yes and we overwrite the user's own file under any of
+; the EIGHT names this release adds (AmiTCPControl, arp, traceroute, PacketCapture,
+; SampleNetSpeed, NetLogViewer, CheckAmiTCPNGConfig, ManageNetInterfaces -- three
+; of which Roadshow itself ships, so they are genuinely likely to be occupied);
+; assume no and we file our own previously-installed binaries as the user's
+; originals and later "restore" them over the new ones.
+;
+; Shipped as a drawer rather than written into this script because Preview must
+; reach the same conclusion WITHOUT changing anything, and a drawer both can read
+; is the only way to answer it in one place. Keep it frozen: it describes what old
+; releases did, which cannot change. New names belong in the manifest.
+;
+; It carries rxprofile, which only ever shipped in beta archives, for the same
+; reason it carries the other sixteen: a 4.1.5 beta put one in C:, and a name we
+; installed and do not list here is a name we hand back to the user as their own.
+(set #legacy "data/Legacy")
+
+; The release at which the manifest started being written. A marker naming this
+; version (or a beta of it) means the machine already has the CURRENT command set
+; and usergroup.library, even though it has no manifest -- which is exactly what a
+; 4.1.6 beta archive installed. Without this test such a machine is
+; indistinguishable from a v4.1.5 one, and gets treated as though the eight names
+; new in this release were the user's: our own binaries renamed to <name>.orig,
+; reported as "your existing AmiTCPControl", and restored over the new ones by a
+; later Uninstall. Betas went to real hardware, so this is not hypothetical.
+;
+; From 4.1.6 on every install writes a manifest, so the set of machines that can
+; ever lack one is closed: the releases before 4.1.6, and 4.1.6's own betas. Each
+; gets a FROZEN list -- #legacy and #legacy416 -- and neither may be replaced by
+; this archive's own payload, however tempting: a later release adding one command
+; would then have Uninstall delete a file of that name on a beta machine that
+; never received it. Freeze them, and a future release changes nothing here.
+(set #legacy-cutover "4.1.6")
+(set #legacy416      "data/Legacy416")
+
+; The version string alone is NOT proof that a machine has the complete 4.1.6
+; payload, and believing it was would have been the worst kind of wrong.
+; "4.1.6-beta" was stamped into the version header on 2026-08-08, while the
+; command set and usergroup.library only arrived over the days after -- so an
+; archive built in that window writes a 4.1.6 marker over a v4.1.5-shaped install.
+; Trusting the string there skips the usergroup backup (destroying a Roadshow one)
+; and skips the backup of eight commands the machine never had.
+;
+; So the version must be corroborated by something only a complete build puts on
+; the machine. These two names are ours alone -- no other stack ships them, so
+; finding them means we put them there, and a partial beta did not.
+(set #proof-a "C:PacketCapture")
+(set #proof-b "C:CheckAmiTCPNGConfig")
+
+; Filled in by the destination question (P_AskDest); the AmiTCP drawer path.
+(set #amitcp-dir "SYS:AmiTCP")
+
+; Set in Main: is there already a configuration drawer on this machine, reachable
+; through the AmiTCP: assign? Used by P_AskDest (to warn) and P_SetupConfig (to
+; carry it over). Set by P_SetupConfig: whether it actually had to carry it over.
+(set #have-cfg  0)
+(set #cfg-moved 0)
+
+; Set by P_MergeFile: whether it added anything to an existing db/ file, and
+; whether it had to leave existing files alone because C:Search was missing.
+; Reported at the end, so an upgrade never silently changes -- or silently fails
+; to change -- the user's configuration.
+(set #db-merged  0)
+(set #db-nomerge 0)
+
+; ---------------------------------------------------------------------------
+;  Ask where the AmiTCP drawer should live. The stack keeps its configuration and
+;  host/service database in <chosen>/AmiTCP/db and reaches it through the AmiTCP:
+;  assign. Default SYS: (the boot disk), but any volume/drawer works.
+; ---------------------------------------------------------------------------
+(procedure P_AskDest
+(
+	; Default to the standard programs drawer (SYS:Programs) when it exists, else the
+	; boot-disk root (SYS:). Either way the user can pick anywhere.
+	(if (= (exists "SYS:Programs" (noreq)) 2)
+		(set #dest-default "SYS:Programs")
+		(set #dest-default "SYS:")
+	)
+
+	; Say so when there is already a configuration on this machine.
+	;
+	; The default offered above is right for a first install and wrong for every
+	; re-run by someone who originally chose somewhere else -- and the obvious
+	; thing to do with a suggested answer is accept it. Before, that quietly
+	; created a SECOND, empty AmiTCP drawer and pointed AmiTCP: at it, leaving the
+	; settings and host database the machine had been using behind in a drawer
+	; nothing referred to any more.
+	;
+	; Worded to match the condition P_SetupConfig actually applies, which is
+	; narrower than "you picked somewhere else": if the place you pick ALREADY has
+	; an AmiTCP configuration of its own, that one is left alone and nothing is
+	; copied over it. Saying "your settings come with you" flatly would be a promise
+	; broken on the one machine that has two AmiTCP drawers -- and Uninstall
+	; deliberately leaves drawers behind, so that machine is not hypothetical.
+	(if (= #have-cfg 1)
+		(set #dest-note (cat
+			"\n\nAn AmiTCP configuration already exists on this machine. Pick a "
+			"place that has no AmiTCP configuration of its own and yours is COPIED "
+			"into it, so nothing is left behind; pick one that already has its own "
+			"and that one is kept, untouched. Either way nothing is deleted."))
+		(set #dest-note "")
+	)
+
+	(set #dest-parent
+		(askdir
+			(prompt "Where should the 'AmiTCP' drawer be created?\n\n"
+				"Its configuration and host database live inside it. "
+				"The suggested location is fine, but you may keep it on any "
+				"volume or drawer."
+				#dest-note)
+			(help "The installer creates a drawer called 'AmiTCP' inside the "
+				"location you pick here, and sets up an 'AmiTCP:' assign that "
+				"points to it so the stack can find its configuration.\n\n"
+				"The default is 'SYS:Programs' (the standard programs drawer) when "
+				"it exists, otherwise the boot disk 'SYS:'.\n\n"
+				"If this machine already has an AmiTCP configuration, and the place "
+				"you choose does not have one of its own, yours is copied there -- "
+				"so answering this differently from last time moves your settings "
+				"with you rather than abandoning them.\n\n"
+				@askdir-help)
+			(default #dest-default)
+		)
+	)
+	(set #amitcp-dir (tackon #dest-parent "AmiTCP"))
+	(set @default-dest #amitcp-dir)		; Installer's idea of "where it went"
+))
+
+; ---------------------------------------------------------------------------
+;  Text added to an EXISTING db/ file that predates a setting we now ship.
+;
+;  KEEP IN STEP WITH install/db/*. These are VERBATIM copies of the corresponding
+;  blocks in the shipped files -- so a user who upgrades ends up with the same text
+;  as a user who installs fresh -- duplicated here only because the Installer cannot
+;  diff two files: it can test whether a string is present and append text, nothing
+;  more. Each block is guarded by a sentinel (#mf-key) that appears in the shipped
+;  file; docker/build-release.sh checks both the sentinel AND that these blocks still
+;  match install/db/*, so they cannot silently drift apart.
+;
+;  A block is appended ONLY when its sentinel is absent, so an existing setting is
+;  never overwritten -- someone who set HOSTNAME=fred keeps it.
+; ---------------------------------------------------------------------------
+; NOTE FOR THE NEXT RELEASE THAT ADDS A SERVICE: this whole block is gated on the
+; single sentinel "ng-services-v2", which is correct only because every line in it
+; shipped together. Anyone already merged past this release HAS that sentinel, so
+; appending another line here would never reach them. Add a NEW block with its own
+; new sentinel (and its own check in docker/build-release.sh) instead.
+(set #db-newservices (cat
+	"\n# ng-services-v2 -- marks which set of service definitions this file carries.\n"
+	"S ftp-data 20/tcp\n"
+	"S time    37/udp\n"
+	"S time    37/tcp\n"
+	"S finger  79/tcp\n"
+	"S netbios-ns  137/udp\n"
+	"S netbios-dgm 138/udp\n"
+	"S netbios-ssn 139/tcp\n"
+	"S microsoft-ds 445/tcp\n"
+	"S submission 587/tcp\n"
+	"S smtps    465/tcp\n"
+	"S imaps    993/tcp\n"
+	"S pop3s    995/tcp\n"
+	"S printer 515/tcp\n"
+	"S syslog  514/udp\n"
+	"S aexplorer 356/tcp\n"
+	"S aexplorer 356/udp\n"
+	"S irc 6667/tcp\n"
+))
+
+(set #db-newhostname (cat
+	"\n"
+	"# This machine's own name -- what gethostname() reports to applications.\n"
+	"# Without it the name is an empty string, which some software handles badly:\n"
+	"# it is not an error, so a program gets \"\" back and carries on with it. Change\n"
+	"# it to whatever you like; if you already had this file, the installer leaves\n"
+	"# your setting alone.\n"
+	"HOSTNAME=amiga\n"
+))
+
+; One merge per SETTING, each keyed on its own name.
+;
+; These were one block guarded by LOGLEVEL. That works exactly once: every
+; machine running the previous release already has LOGLEVEL, so the block could
+; never be applied again and LOGCONSOLE -- added to it later -- reached new
+; installs only. Keyed individually, adding a setting and delivering it to
+; existing users are the same action. docker/build-release.sh now fails the
+; build if a setting in db/AmiTCP.config is not the key of one of these.
+(set #db-newlogging (cat
+	"\n"
+	"# --- Logging -----------------------------------------------------------------\n"
+	"# The stack keeps a quiet log of anything that goes wrong, in a file, and shows\n"
+	"# you nothing. That is the default and most people never need to change it: if\n"
+	"# something breaks there is already a record, and if nothing breaks the file is\n"
+	"# a couple of lines per boot.\n"
+	"#\n"
+	"# Every build can do this. There is no special \"debug build\" to obtain and no\n"
+	"# version that lacks it, so if you are ever asked for a log, raise the detail\n"
+	"# level below to 7, reproduce the problem, and send the file it names.\n"
+	"\n"
+	"# Master switch, default ON. OFF records nothing at all -- not even emergencies,\n"
+	"# so a panic would leave no trace -- and log calls are skipped at the point they\n"
+	"# are made, so nothing is formatted or written and next to no time is spent.\n"
+	"# The detail level below is remembered either way.\n"
+	"#LOGGING=OFF\n"
+))
+
+(set #db-newloglevel (cat
+	"\n"
+	"# How much detail. These are the standard syslog priorities, and each level\n"
+	"# includes everything more serious than it:\n"
+	"#   0 = emergencies only    3 = errors        5 = notices (the default)\n"
+	"#   1 = alerts              4 = warnings      6 = information\n"
+	"#   2 = critical                              7 = debug\n"
+	"# LOGLEVEL=7 is what to set if you have been asked for a debug log; it also turns\n"
+	"# on the API tracer, which names any library call that fails and the errno it\n"
+	"# failed with -- that is what identifies a program the stack is not satisfying.\n"
+	"# Note 0 is \"emergencies only\", NOT off -- use LOGGING=OFF above for that.\n"
+	"#LOGLEVEL=7\n"
+))
+
+(set #db-newsanadma (cat
+	"\n"
+	"# --- Let the network card write straight into memory ---------------------------\n"
+	"#\n"
+	"# ON by default. This line only exists so you can turn it OFF.\n"
+	"#\n"
+	"# Normally, when a frame arrives, your network card's driver copies the bytes into\n"
+	"# the stack one call at a time. SANA-II allows a second way: the driver asks for an\n"
+	"# address and moves the data itself, with no copying at all. For a card that can do\n"
+	"# this, that removes an entire pass over every packet received -- real work on a\n"
+	"# 68k.\n"
+	"#\n"
+	"# It is on because it costs nothing to offer. A driver that cannot do it ignores\n"
+	"# the offer and carries on copying exactly as before, which is what every driver\n"
+	"# did before this existed. Most Amiga drivers are in that group.\n"
+	"#\n"
+	"# If your machine misbehaves with a card that does use it, put:\n"
+	"#\n"
+	"#   SANADMA=NO\n"
+	"#\n"
+	"# and the stack goes back to copying every frame. Please say so if you need to --\n"
+	"# a driver that DMAs is rare enough that we would want to know.\n"
+	"#SANADMA=NO\n"
+))
+
+(set #db-newnettaskpri (cat
+	"\n"
+	"# --- Network task priority -----------------------------------------------------\n"
+	"#\n"
+	"# Who wins when the machine runs out of CPU during a transfer: the network, or\n"
+	"# whatever you are doing. The stack picks a default from the processor --\n"
+	"#\n"
+	"#   68000        -1   below applications, so the mouse and windows stay live\n"
+	"#   68020+        5   above applications, the traditional setting\n"
+	"#\n"
+	"# because a 7MHz 68000 is saturated by a busy connection and everything else on\n"
+	"# the machine stops until it ends, while a faster processor has time for both.\n"
+	"#\n"
+	"# Setting it here overrides that choice on ANY processor. Use 5 on a 68000 if you\n"
+	"# would rather have the transfer finish and do not mind the pause; use -1 on a\n"
+	"# fast machine if a download makes it feel sticky. Range -128 to 127; values in\n"
+	"# between behave the same as these, because what matters to the scheduler is only\n"
+	"# whether the stack is above, level with, or below the program you are using.\n"
+	"#NETTASKPRI=-1\n"
+))
+
+(set #db-newlogconsole (cat
+	"\n"
+	"# Also throw log messages at a console window, as well as the file. Default OFF,\n"
+	"# because that window puts itself in front of whatever you are doing -- which is\n"
+	"# useful while you are watching for something and a nuisance the rest of the\n"
+	"# time. It has no effect on the log FILE, which is written either way, and while\n"
+	"# it is off no window and no console handler are opened at all.\n"
+	"# CONSOLENAME= chooses which window; the default is a plain CON: on the Workbench\n"
+	"# screen.\n"
+	"#LOGCONSOLE=ON\n"
+))
+
+(set #db-newlogfilename (cat
+	"\n"
+	"# Where it is written. The default is RAM:AmiTCP.log, which needs no assign and\n"
+	"# is always available -- but it is gone at the next reboot, so if you are chasing\n"
+	"# something that only clears with a reboot, point this at a disk instead. If the\n"
+	"# file cannot be opened the stack falls back to T:, then AmiTCP:, then SYS:, and\n"
+	"# says which one it settled on (and why) in the first line of the log.\n"
+	"#LOGFILENAME=RAM:AmiTCP.log\n"
+))
+
+(set #db-newmbufcheck (cat
+	"\n"
+	"# --- Diagnostics ---------------------------------------------------------------\n"
+	"\n"
+	"# Check the packet-buffer (mbuf) pool for corruption. Default OFF.\n"
+	"#\n"
+	"# Turn this ON only when asked to, or when chasing a fault where the network\n"
+	"# gets gradually slower and then stops with nothing in the log. It makes the\n"
+	"# stack mark every buffer as it is released and check it when it is handed out\n"
+	"# again, which catches a buffer released twice, or written to after it was\n"
+	"# released -- faults that otherwise do their damage silently and only show up\n"
+	"# later as corrupted traffic or a stack that has stopped sending.\n"
+	"#\n"
+	"# It costs speed on every packet, which is why it is off by default. Findings\n"
+	"# are written to the log, so keep LOGGING on and LOGFILENAME pointed at a disk.\n"
+	"# This one is read only at startup: change it, then restart the stack.\n"
+	"#MBUFCHECK=ON\n"
+))
+
+
+
+; ---------------------------------------------------------------------------
+;  Add #mf-add to <amitcp-dir>/db/#mf-file, but only if #mf-key is not already in
+;  it. If the file is absent entirely, our shipped copy is installed instead.
+;
+;  Presence is tested with C:Search (0 = found, 5 = not found). Without it we
+;  cannot tell what the user already has, and appending blind could override a
+;  setting of theirs -- so in that case we change nothing and say so at the end.
+; ---------------------------------------------------------------------------
+
+;-----------------------------------------------------------------------------
+; P_ImportOne / P_ImportRoadshow -- carry a user's saved Roadshow tunables over.
+;
+; Roadshow persists what RoadshowControl SAVEd as one file per option under
+; ENVARC:Roadshow/<group>/<name>. We use the same layout under
+; ENVARC:AmiTCP_NG/, and AmiTCPControl reads and writes it, so a migration is
+; a file copy -- no parsing, no translation.
+;
+; ONLY the options on the list below are carried over, and it is an ALLOW-list
+; rather than a deny-list on purpose: an option we have never heard of must be
+; skipped, not imported blindly.
+;
+; What is deliberately NOT imported: the socket buffer sizes, the default MSS,
+; the initial window and the timestamp switch. AmiTCP_NG works those out from
+; this machine's installed RAM, the interface's link speed and the CPU, and a
+; value chosen under another stack's sizing model -- or for a different machine
+; -- is usually worse than the one we compute. Those options are read-only in
+; AmiTCPControl for the same reason; importing them would be a back door into
+; settings we deliberately do not let the user set.
+;-----------------------------------------------------------------------------
+(procedure P_ImportOne
+(
+	(set #imp-src (cat "ENVARC:Roadshow/" #imp-path))
+	(if (exists #imp-src (noreq))
+	  (
+		(set #imp-dst (cat "ENVARC:AmiTCP_NG/" #imp-group))
+		(makedir #imp-dst)
+		(copyfiles
+			(source #imp-src)
+			(dest   #imp-dst)
+		)
+		(set #imp-count (+ #imp-count 1))
+		(set #imp-names (cat #imp-names "  " #imp-shown "\n"))
+	  )
+	)
+))
+
+(procedure P_ImportRoadshow
+(
+	(set #imp-count 0)
+	(set #imp-names "")
+
+	(if (exists "ENVARC:Roadshow" (noreq))
+	  (if (askbool
+		(prompt "Settings saved from Roadshow were found on this machine.\n\n"
+			"AmiTCP_NG can carry over the ones that describe how you want "
+			"the network to behave: IP forwarding, ICMP redirects, whether "
+			"subnets count as local, the default packet time-to-live, ICMP "
+			"address-mask replies and UDP checksums.\n\n"
+			"Speed-related settings (socket buffer sizes, segment size, "
+			"window) are NOT carried over. AmiTCP_NG sizes those from this "
+			"machine's memory, processor and network speed, which suits it "
+			"better than a value copied from elsewhere.\n\n"
+			"Carry the settings over?")
+		(help "Reads ENVARC:Roadshow and copies the listed settings into "
+			"ENVARC:AmiTCP_NG. Nothing in your Roadshow configuration is "
+			"changed or removed. Answering No simply starts with AmiTCP_NG's "
+			"own defaults; you can always set them later with AmiTCPControl.")
+		(default 1))
+	    (
+		(makedir "ENVARC:AmiTCP_NG")
+		(set #imp-group "ip"   #imp-path "ip/forwarding"      #imp-shown "ip.forwarding")      (P_ImportOne)
+		(set #imp-group "ip"   #imp-path "ip/sendredirects"   #imp-shown "ip.sendredirects")   (P_ImportOne)
+		(set #imp-group "ip"   #imp-path "ip/subnetsarelocal" #imp-shown "ip.subnetsarelocal") (P_ImportOne)
+		(set #imp-group "ip"   #imp-path "ip/defttl"          #imp-shown "ip.defttl")          (P_ImportOne)
+		(set #imp-group "udp"  #imp-path "udp/cksum"          #imp-shown "udp.cksum")          (P_ImportOne)
+		(set #imp-group "icmp" #imp-path "icmp/maskrepl"      #imp-shown "icmp.maskrepl")      (P_ImportOne)
+
+		(if (> #imp-count 0)
+			(message "Carried over " #imp-count " setting(s) from Roadshow:\n\n"
+				 #imp-names
+				 "\nThey take effect the next time the stack starts. "
+				 "Use AmiTCPControl to see or change them.")
+			(message "No settings were carried over -- the Roadshow settings "
+				 "found were all ones AmiTCP_NG works out for itself.")
+		)
+	    )
+	  )
+	)
+))
+
+(procedure P_MergeFile
+(
+	(set #mf-path (tackon #amitcp-dir (cat "db/" #mf-file)))
+	; RAM: rather than T: -- T: is an assign that need not exist; RAM: always does.
+	(set #mf-tmp  "RAM:AmiTCP_NG-merge.tmp")
+
+	(if (= (exists #mf-path (noreq)) 0)
+		; Not present at all -- install ours whole.
+		(copyfiles
+			(prompt "Installing " #mf-file " into " #amitcp-dir "/db")
+			(help @copyfiles-help)
+			(source (tackon #db-source #mf-file))
+			(dest (tackon #amitcp-dir "db"))
+		)
+		; Present -- append only what is missing.
+		(if (= #mf-cansearch 1)
+		  (
+			; 5 is Search's "not found". 0 is found; anything else (20 = cannot
+			; open the file, or C:Search failing for its own reasons) means we
+			; do NOT know what is in there -- and appending on a maybe is how a
+			; setting gets duplicated. Treat only 5 as absent.
+			;
+			; NB these three statements MUST stay wrapped in the ( ) above: `if`
+			; takes cond/then/else and nothing more, so leaving them bare made it
+			; a five-argument if -- which broke the merge for everyone who has
+			; C:Search, i.e. the normal case.
+			(set #mf-rc (run (cat "C:Search >NIL: \"" #mf-path "\" SEARCH \"" #mf-key "\" QUIET")))
+			(if (<> #mf-rc 0)
+			  (if (<> #mf-rc 5) (set #db-nomerge 1)))
+			(if (= #mf-rc 5)
+				(
+					; Clear any temp left by an interrupted earlier run, so that
+					; its existence after (textfile) below is proof THIS write
+					; happened. #mf-tmp is one name reused by all three merges,
+					; so a leftover from another file's merge would otherwise be
+					; mistaken for ours and spliced into the wrong db file.
+					(if (>= (exists #mf-tmp (noreq)) 1)
+						(delete #mf-tmp (optional "force")))
+
+					; Proceed ONLY if the temp is genuinely gone. This makes the
+					; whole merge independent of what (delete) actually did: if
+					; the file is somehow still there, we skip this merge and
+					; leave the user's file alone rather than risk copying stale
+					; content over it. Skipping is recoverable; corrupting is not.
+					(if (<> (exists #mf-tmp (noreq)) 0)
+						(set #db-nomerge 1))
+					(if (= (exists #mf-tmp (noreq)) 0)
+						(
+							(textfile
+								(dest #mf-tmp)
+								(include #mf-path)
+								(append #mf-add)
+							)
+
+							; Only overwrite the user's file once the merged copy
+							; is actually there. The original is the thing we
+							; cannot get back, so nothing touches it until the
+							; replacement exists.
+							(if (>= (exists #mf-tmp (noreq)) 1)
+								(
+									(copyfiles
+										(prompt "Adding " #mf-desc " to your existing " #mf-file)
+										(help @copyfiles-help)
+										(source #mf-tmp)
+										(dest (tackon #amitcp-dir "db"))
+										(newname #mf-file)
+									)
+									(delete #mf-tmp (optional "force"))
+									(set #db-merged 1)
+								)
+							)
+						)
+					)
+				)
+			)
+		  )
+			(set #db-nomerge 1)
+		)
+	)
+))
+
+; ---------------------------------------------------------------------------
+;  Build #db-note: what P_MergeFile did to the user's existing db/ files, for the
+;  completion message. Deliberately does NOT name which settings were added --
+;  #db-merged is one flag covering three independently-triggerable blocks, so
+;  naming them could describe something that did not happen.
+;
+;  Every branch APPENDS. They used to each assign, which reads fine while only one
+;  can fire and is wrong the moment two can: #db-merged and #db-nomerge are set per
+;  FILE, so one db/ file merging while another is unreadable sets both -- and the
+;  last branch to run simply erased the earlier one's message.
+; ---------------------------------------------------------------------------
+; ---------------------------------------------------------------------------
+;  One line saying what was moved aside, for the closing message. A line, not a
+;  list: see #backup-count.
+; ---------------------------------------------------------------------------
+(procedure P_BackupNote
+(
+	(if (> #backup-count 0)
+		(set #moved-note (cat "\n" #backup-count " file(s) of yours moved aside as 'C:<name>.orig'."))
+		(set #moved-note "")
+	)
+))
+
+(procedure P_DbNote
+(
+	(set #db-note "")
+	; Carried-over configuration first: it is the one that explains a drawer the
+	; user did not expect to see, and the one they will want to delete by hand.
+	(if (= #cfg-moved 1)
+		(set #db-note (cat #db-note
+			"\nYour existing configuration was copied here; the old drawer is kept."))
+	)
+	(if (= #db-merged 1)
+		(set #db-note (cat #db-note
+			"\nNew settings were added to your db files; your own were kept."))
+	)
+	(if (= #db-nomerge 1)
+		(set #db-note (cat #db-note
+			"\nNOTE: db files left alone (no C:Search) -- compare them with this archive's."))
+	)
+))
+
+; ---------------------------------------------------------------------------
+;  Network database + AmiTCP: assign. The stack reads its config and host/service/
+;  protocol database from AmiTCP:db/... ; without it an app opening a socket hits
+;  "AmiTCP:db/netdb device not mounted". We create <amitcp-dir>/db, make the AmiTCP:
+;  assign point there for this session, and add that assign to the boot startup so it
+;  survives a reboot. Files already there keep any settings the user has made.
+; ---------------------------------------------------------------------------
+(procedure P_SetupConfig
+(
+	; Can we tell what is already in a file? Everything in P_MergeFile that touches
+	; an existing file depends on this; without it we leave existing files alone.
+	; Taken from the one worked out in Main, rather than tested again here -- the
+	; version test needs the same answer and runs before any of this.
+	(set #mf-cansearch #cansearch)
+
+	(makedir (tackon #amitcp-dir "db")
+		(prompt "Creating " #amitcp-dir "/db for the network database")
+		(help @makedir-help)
+		(infos)
+	)
+
+	; If a configuration drawer already exists somewhere else, bring it with us.
+	;
+	; Copying rather than asking "is this the same place as last time?" is
+	; deliberate, and it is the only thing that actually works here: we cannot find
+	; out where the old drawer IS. The AmiTCP: assign reaches it, but the Installer
+	; offers no way to turn an assign back into a path, so there is no honest
+	; default to suggest and no way to compare an answer against the truth. The fix
+	; is therefore to make the answer stop mattering -- wherever it was, its
+	; contents come along. The originals are left exactly as they are, so choosing
+	; wrongly here costs a duplicate drawer and nothing else.
+	;
+	; The guard is AmiTCP.config: it is written by every install path, so it is
+	; present in any drawer worth carrying over. Testing it in BOTH places also
+	; settles the same-drawer case for free -- if AmiTCP: already resolves to the
+	; drawer just chosen, the file is on both sides of the test and we do nothing,
+	; rather than copying a drawer onto itself. Merging then updates the copied
+	; files exactly as it would have updated them in place.
+	(set #cfg-moved 0)
+	(if (and (= #have-cfg 1)
+		 (= (exists (tackon #amitcp-dir "db/AmiTCP.config") (noreq)) 0))
+	(
+		(copyfiles
+			(prompt "Copying your existing AmiTCP configuration into " #amitcp-dir "/db")
+			(help "Your settings and host database are copied out of the drawer "
+				"the 'AmiTCP:' assign points at now, so that choosing a new "
+				"location does not leave them behind. The old drawer is not "
+				"changed or deleted.")
+			(source "AmiTCP:db")
+			(dest (tackon #amitcp-dir "db"))
+			(all)
+		)
+		(set #cfg-moved 1)
+	))
+
+	; Each db/ file is handled on its own: copied whole when it is not there, and
+	; otherwise brought up to date a setting at a time (P_MergeFile). This used to
+	; be one all-or-nothing test on db/netdb, which meant ANY previous install --
+	; however old -- kept its entire db/ untouched forever. New service definitions
+	; and new configuration settings shipped in later releases therefore never
+	; reached anyone who already had the stack, only new users.
+	;
+	; Arguments go through #mf-* globals because Installer procedures take no
+	; arguments at all -- they are parameterless named blocks that communicate
+	; only through globals.
+	(set #mf-file "netdb")
+	(set #mf-key  "ng-services-v2")
+	(set #mf-add  #db-newservices)
+	(set #mf-desc "service definitions (SMB, mail over TLS, Amiga Explorer and more)")
+	(P_MergeFile)
+
+	(set #mf-file "AmiTCP.config")
+	(set #mf-key  "HOSTNAME")
+	(set #mf-add  #db-newhostname)
+	(set #mf-desc "a default host name")
+	(P_MergeFile)
+
+	(set #mf-file "AmiTCP.config")
+	(set #mf-key  "LOGGING")
+	(set #mf-add  #db-newlogging)
+	(set #mf-desc "the logging master switch")
+	(P_MergeFile)
+
+	(set #mf-file "AmiTCP.config")
+	(set #mf-key  "LOGLEVEL")
+	(set #mf-add  #db-newloglevel)
+	(set #mf-desc "the logging detail level")
+	(P_MergeFile)
+
+	(set #mf-file "AmiTCP.config")
+	(set #mf-key  "LOGCONSOLE")
+	(set #mf-add  #db-newlogconsole)
+	(set #mf-desc "the log console switch")
+	(P_MergeFile)
+
+	(set #mf-file "AmiTCP.config")
+	(set #mf-key  "LOGFILENAME")
+	(set #mf-add  #db-newlogfilename)
+	(set #mf-desc "the log file location")
+	(P_MergeFile)
+
+	(set #mf-file "AmiTCP.config")
+	(set #mf-key  "SANADMA")
+	(set #mf-add  #db-newsanadma)
+	(set #mf-desc "the driver-DMA receive switch")
+	(P_MergeFile)
+
+	(set #mf-file "AmiTCP.config")
+	(set #mf-key  "MBUFCHECK")
+	(set #mf-add  #db-newmbufcheck)
+	(set #mf-desc "the buffer-pool check switch")
+	(P_MergeFile)
+
+	(set #mf-file "AmiTCP.config")
+	(set #mf-key  "NETTASKPRI")
+	(set #mf-add  #db-newnettaskpri)
+	(set #mf-desc "the network task priority")
+	(P_MergeFile)
+
+	; Make AmiTCP: resolve now (before a reboot) so anything run this session finds
+	; the database. (The library also self-assigns AmiTCP: -> SYS:AmiTCP as a fallback
+	; when nothing has set it, but our chosen location must win.)
+	(makeassign "AmiTCP" #amitcp-dir (safe))
+))
+
+; ---------------------------------------------------------------------------
+;  Add the boot-time hook to S:User-Startup: ONLY the AmiTCP: assign. We deliberately
+;  do NOT bring any network interface up at boot. That matters especially for WiFi
+;  (e.g. wifipi.device), which must be told to connect and associate BEFORE TCP/IP is
+;  started -- firing AddNetInterface at boot hits a not-yet-ready device and fails.
+;  Bring the interface up yourself once the link is ready (Execute S:Network-Startup,
+;  or straight from your WiFi-connect script). The loopback interface (lo0) comes up on
+;  its own when the stack first starts. Replaces the tagged #app block in place.
+; ---------------------------------------------------------------------------
+; ===========================================================================
+;  Install usergroup.library, backing up whatever was there first.
+;
+;  One procedure called from all three install paths. The alternative -- pasting the
+;  same nine lines three times -- is how the paths drift: this file already carries a
+;  comment about a backup block that had to exist in two places for different reasons,
+;  and that is exactly the sort of thing that gets fixed in one copy only.
+;
+;  The backup is taken ONCE (never clobber an earlier .orig) and only if there is
+;  actually a library to back up -- copyfiles on a missing source aborts the whole
+;  install, and a machine with no usergroup.library at all is the normal case.
+; ===========================================================================
+(procedure P_InstallUserGroup
+(
+	; #ours guards this, and it is the whole correctness of the procedure.
+	;
+	; On the update path (P_UpgradeOurs) the usergroup.library already on disk is
+	; OURS, from the previous install. Backing it up would file our own binary as
+	; "the user's original", and Uninstall would then dutifully restore it -- leaving
+	; an AmiTCP_NG library on a machine that never had one, described to the user as
+	; "Restoring your previous usergroup.library". Worse, that Uninstall consumes the
+	; markers, so no later run can see or undo it: usergroup.library is not one of the
+	; signals that make a machine look like it has a stack.
+	;
+	; This is exactly the invariant P_UpgradeOurs already states for bsdsocket.library
+	; ("No NEW .orig backups are made -- this is our own stack"), which it gets by
+	; simply not having any backup logic on that path. This procedure is shared by all
+	; three paths, so it has to ask.
+	;
+	; But "#ours" alone is not the question, because usergroup.library is NEW in this
+	; revision -- v4.1.5 and earlier never installed one. On a machine running a
+	; released AmiTCP_NG the marker says "ours" while any usergroup.library present
+	; belongs to somebody else (Roadshow's, or AmiTCP 3.0b2's). Trusting the marker
+	; there overwrote it with no backup, and Uninstall then deleted ours, found no
+	; .orig, and left the machine with no usergroup.library at all -- while promising
+	; the previous stack was back "exactly as it was".
+	;
+	; #ug-ours is that finer question, answered in Main alongside #ours-list: ours
+	; only on a machine of the current generation. Answered THERE, before any
+	; install path runs, so it cannot depend on where in a path this procedure is
+	; called -- an earlier version read the manifest's existence directly, which
+	; quietly required every path to call this before P_WriteManifest.
+	(if (and (= #ug-ours 0)
+		 (and (>= (exists "LIBS:usergroup.library" (noreq)) 1)
+		      (= (exists "LIBS:usergroup.library.orig" (noreq)) 0)))
+	(
+		(copyfiles
+			(prompt "Backing up your existing usergroup.library")
+			(help @copyfiles-help)
+			(source "LIBS:usergroup.library")
+			(dest "LIBS:")
+			(newname "usergroup.library.orig")
+		)
+		(set #backup-note (cat #backup-note
+			"\nYour usergroup.library saved as 'usergroup.library.orig'."))
+	))
+
+	(copyfiles
+		(prompt "Installing the AmiTCP_NG usergroup.library")
+		(help @copyfiles-help)
+		(source #ug-source)
+		(dest "LIBS:")
+		(newname "usergroup.library")
+		(confirm "expert")
+	)
+))
+
+; Record exactly which commands this install put into C:, one empty file per
+; name. Rewritten from scratch each time so it always describes what is actually
+; on the machine now, including names dropped since an earlier release.
+;
+; "From scratch" needs the clear below to be true. Without it the drawer only ever
+; grew, and a name we STOPPED shipping stayed marked as ours forever: the backup
+; loops would go on skipping it, so a completely unrelated C: command that later
+; took that name would never be backed up -- and Uninstall would delete it.
+;
+; Safe to clear here because every path calls this after the loop that reads the
+; previous manifest, which is the one thing that must happen first (P_UpgradeOurs
+; uses it to tell our own binaries from the user's).
+(procedure P_WriteManifest
+(
+	(if (>= (exists #manifest (noreq)) 1)
+		(foreach #manifest "#?"
+			(delete (tackon #manifest @each-name))))
+	; SYS:Storage need not exist. (makedir) is not relied on to create the parent
+	; as well -- the marker written just after this one lands in the same drawer,
+	; and both now sit in the window where C: has been renamed aside and not yet
+	; refilled, so a failure here is a failure at the worst possible moment.
+	(makedir "SYS:Storage")
+	(makedir #manifest)
+	(foreach #tools-source "#?"
+		(textfile
+			(dest (tackon #manifest @each-name))
+			; NOT an empty string. The whole manifest mechanism is "does a file of
+			; this name exist", and whether an empty append creates a file at all is
+			; not something to stake that on: if it does not, the drawer exists while
+			; every name inside is missing, which reads as "we installed nothing" --
+			; and that is the state in which the update path renames all of our own
+			; commands to <name>.orig and Uninstall silently removes nothing.
+			(append "AmiTCP_NG installed this command.\n")
+		)
+	)
+))
+
+; ===========================================================================
+;  Ask which LAYOUT to install. Sets #want-self (1 = self-contained).
+;
+;  THE DEFAULT ALWAYS KEEPS THIS MACHINE DOING WHAT IT ALREADY DOES. That is not
+;  a style preference: at Novice level the Installer answers every question
+;  itself by taking the default and never shows this requester, so a hardcoded
+;  default would silently relocate somebody's install the first time they took a
+;  new release. Detected self-contained -> default self-contained. Anything else,
+;  including a fresh machine -> default standard.
+;
+;  ELEVEN LINES of prompt, and it has to stay that way: the requester shows about
+;  13 and has no scrollbar, so anything past the bottom is simply absent --
+;  including the question. Long lines are clipped, not wrapped.
+; ===========================================================================
+; ===========================================================================
+;  P_InstallSelfContained -- everything under the chosen drawer, nothing in
+;  LIBS: or C:.
+;
+;  ORDER MATTERS. The ownership marker is written BEFORE the payload, following
+;  the same discipline as the standard path (record the install before the
+;  commands are written). An abort after step 2 leaves an install that detection
+;  can still see and Uninstall can still clean; an abort before it leaves an
+;  empty drawer, which is harmless.
+;
+;  No .orig backups, no manifest and no Legacy list here, deliberately: all three
+;  exist to answer "which files in a SHARED directory are ours?", and this layout
+;  puts nothing in a shared directory. There is nothing to disambiguate and
+;  nothing of anyone else's to displace.
+; ===========================================================================
+(procedure P_InstallSelfContained
+(
+	(set #sc-libs (tackon #amitcp-dir "Libs"))
+	(set #sc-c    (tackon #amitcp-dir "C"))
+
+	(makedir #sc-libs (infos))
+	(makedir #sc-c    (infos))
+
+	; The ownership marker FIRST. This is what stops another assign-based stack's
+	; drawer being mistaken for ours, so it must exist before anything else does.
+	(textfile
+		(dest (tackon #sc-libs "AmiTCP_NG.version"))
+		(append (cat "$VER: AmiTCP_NG " #ng-version "\n"))
+	)
+
+	(copyfiles
+		(prompt "Installing bsdsocket.library into the AmiTCP_NG drawer")
+		(help @copyfiles-help)
+		(source #lib-source)
+		(dest #sc-libs)
+		(newname "bsdsocket.library")
+	)
+	(copyfiles
+		(prompt "Installing usergroup.library into the AmiTCP_NG drawer")
+		(help @copyfiles-help)
+		(source #ug-source)
+		(dest #sc-libs)
+		(newname "usergroup.library")
+	)
+	(copyfiles
+		(prompt "Installing the AmiTCP_NG network commands")
+		(help @copyfiles-help)
+		(source #tools-source)
+		(dest #sc-c)
+		(all)
+	)
+
+	; Shared with the standard layout on purpose: these are Roadshow-format files
+	; and we read them deliberately. Created if absent, used if already there.
+	(makedir "DEVS:NetInterfaces" (infos))
+
+	(P_SetupConfig)
+	; NO (P_WriteMarker) HERE. #ng-marker lives in LIBS:, and #have-std is
+	; "a library in LIBS: AND that marker" -- so writing it from this layout
+	; makes a machine whose LIBS: holds SOMEONE ELSE'S stack read as our own
+	; standard install. A later standard install then takes the "already ours,
+	; no backups needed" path and overwrites that stack, and its commands,
+	; with no .orig to restore from. This layout has its own marker at
+	; <dir>/Libs/AmiTCP_NG.version, written above, which is what #have-self
+	; reads. Writing nothing into LIBS: is also what the closing message
+	; promises the user.
+	(P_InstallStartup)
+	(P_ImportRoadshow)
+
+	; Every install path in this script ends by saying what happened and where
+	; things went -- (exit (quiet)) suppresses the Installer's own trailer, so a
+	; path without a message drops the user back to Workbench with no feedback
+	; at all.
+	; Lines are CLIPPED, not wrapped, at about 68 columns, so each rendered line
+	; is broken by hand. #sc-libs/#sc-c are used rather than bare (tackon ...)
+	; arguments: passing a nested call straight to (message) has no precedent in
+	; this script, and these variables are already to hand.
+	(message "AmiTCP_NG is installed in its own drawer:\n\n"
+		 "  " #amitcp-dir "\n\n"
+		 "Nothing was written into LIBS: or C:.\n"
+		 "These lines were added to 'S:User-Startup':\n\n"
+		 "  Assign AmiTCP: " #amitcp-dir "\n"
+		 "  Assign LIBS: " #sc-libs " ADD\n"
+		 "  Assign C: " #sc-c " ADD\n\n"
+		 "Reboot to pick them up.")
+))
+
+; ===========================================================================
+;  P_RemoveSelfContained -- take the self-contained layout back out.
+;
+;  FILE-LEVEL WORK ONLY, no messages: it is called both by Uninstall (which adds
+;  its own closing message afterwards) and mid-install when switching layout,
+;  where a "restored, now reboot" message would be a lie.
+;
+;  The user's configuration is deliberately LEFT ALONE, matching what the
+;  standard uninstall does. Only what we installed is removed.
+;
+;  REMOVES VIA "AmiTCP:", NOT #amitcp-dir. This matters and is not a style
+;  choice. #amitcp-dir is only ever set by P_AskDest, which runs on the INSTALL
+;  branch; the Uninstall branch goes straight to P_Uninstall, so #amitcp-dir is
+;  still its initial "SYS:AmiTCP" there. A default install lands in
+;  SYS:Programs/AmiTCP, so removing by #amitcp-dir deleted nothing, reported
+;  success, and destroyed the markers on the way out -- leaving an install that
+;  the installer could never remove again. Worse, on a machine with a classic
+;  AmiTCP 3.0b2 at SYS:AmiTCP it deleted THAT instead.
+;
+;  "AmiTCP:" is the path #have-self proved ownership of, so removal and the
+;  ownership check now look at the same drawer. It is correct in both callers:
+;  on Uninstall it is the install being removed, and on a mid-install switch to
+;  standard it still points at the OLD drawer, because P_SetupConfig's makeassign
+;  has not run yet.
+;
+;  Literal paths rather than (tackon ...) inside (foreach ...): a nested call as
+;  foreach's directory argument has no precedent in this script or in the 3.0b2
+;  reference, and foreach's arguments are positional rather than options.
+; ===========================================================================
+(procedure P_RemoveSelfContained
+(
+	; Guarded: everything below is a no-op without the assign, but (foreach) on
+	; a missing directory is the one form that could still put a requester up.
+	(if (>= (exists "AmiTCP:Libs/AmiTCP_NG.version" (noreq)) 1)
+	(
+		(delete "AmiTCP:Libs/bsdsocket.library"   (optional "force"))
+		(delete "AmiTCP:Libs/usergroup.library"   (optional "force"))
+		(delete "AmiTCP:Libs/AmiTCP_NG.version"   (optional "force"))
+		(delete "AmiTCP:Libs.info"                (optional "force"))
+		(delete "AmiTCP:C.info"                   (optional "force"))
+		(foreach "AmiTCP:C" "#?"
+			(delete (tackon "AmiTCP:C" @each-name) (optional "force")))
+		; ...and the now-empty drawers themselves, so nothing is left lying about.
+		(delete "AmiTCP:Libs" (optional "force"))
+		(delete "AmiTCP:C"    (optional "force"))
+	))
+))
+
+(procedure P_AskLayout
+(
+	(set #layout-default 0)
+	(if (= #have-self 1) (set #layout-default 1))
+
+	(set #want-self (askbool
+		(prompt "Where should AmiTCP_NG put its files?\n\n"
+			"STANDARD puts the library in LIBS: and the commands in C:,\n"
+			"replacing whatever stack is there. This is the normal\n"
+			"choice and what most people want.\n\n"
+			"SELF-CONTAINED keeps everything in one drawer and reaches\n"
+			"it with assigns, so another TCP/IP stack can stay\n"
+			"installed alongside it.\n\n"
+			"Use the self-contained layout?")
+		(help "STANDARD (No) is the ordinary install: LIBS:bsdsocket.library "
+			"and the commands in C:. Any stack already there is backed up "
+			"and replaced, and Uninstall puts it back.\n\n"
+			"SELF-CONTAINED (Yes) writes nothing into LIBS: or C:. "
+			"Everything lives under the drawer you chose, reached by "
+			"assigns added to S:User-Startup. Pick this only if you want "
+			"to keep another stack installed at the same time.\n\n"
+			"NOTE: an assign is searched AFTER the real LIBS:, so if a "
+			"bsdsocket.library is already sitting in LIBS: it will be "
+			"found first and used instead of this one. The self-contained "
+			"layout suits a machine where every stack is assign-based.\n\n"
+			"The default is whatever this machine already uses.")
+		(default #layout-default)))
+))
+
+(procedure P_InstallStartup
+(
+	; The two extra assigns exist ONLY for the self-contained layout, and are built
+	; into a variable rather than emitted unconditionally. A standard install never
+	; creates <dir>/Libs or <dir>/C, and whether AmigaDOS `Assign name: path ADD`
+	; against a path that does not exist fails quietly or halts the startup script
+	; is not something this project can verify -- so we simply do not write lines
+	; that point at nothing.
+	;
+	; ...and each is GUARDED BY `If EXISTS` at boot, not just at install time.
+	; Switching a machine back to the standard layout deletes <dir>/Libs and
+	; <dir>/C BEFORE the block gets rewritten; if the run is aborted or fails in
+	; between -- disk full, write error, the Stop button -- these lines survive
+	; pointing at drawers that no longer exist. Assign returns 10 on a bad path,
+	; the default FAILAT is 10, so the shell would ABORT S:User-Startup right
+	; there and silently stop everything the user has after this block. >NIL:
+	; would hide the error, on a machine with no networking to look it up with.
+	;
+	; They go AFTER the AmiTCP: assign and BEFORE the `If EXISTS C:GetNetStatus`
+	; test, because that test can only find the command once C: has been extended.
+	; LIBS: before C: so the library is reachable by the time anything runs.
+	(set #sc-assigns "")
+	(if (= #want-self 1)
+		(set #sc-assigns (cat
+			"If EXISTS " (tackon #amitcp-dir "Libs") "\n"
+			"  Assign >NIL: LIBS: " (tackon #amitcp-dir "Libs") " ADD\n"
+			"EndIf\n"
+			"If EXISTS " (tackon #amitcp-dir "C") "\n"
+			"  Assign >NIL: C: "    (tackon #amitcp-dir "C")    " ADD\n"
+			"EndIf\n")))
+
+	(set #sc-prompt "")
+	(if (= #want-self 1)
+		(set #sc-prompt (cat
+			"  Assign LIBS: " (tackon #amitcp-dir "Libs") " ADD\n"
+			"  Assign C: "    (tackon #amitcp-dir "C")    " ADD\n")))
+
+	(startup #app
+		(prompt "These lines will be added to 'S:User-Startup':\n\n"
+			"  Assign AmiTCP: " #amitcp-dir "\n"
+			#sc-prompt
+			"  (and a background touch that brings the loopback interface lo0 up)\n\n"
+			"NO hardware interface is brought up at boot -- for WiFi the link must "
+			"associate first. Bring your interface up yourself when ready with "
+			"'Execute S:Network-Startup' (or 'AddNetInterface').")
+		(help @startup-help)
+		(command (cat
+			"Assign >NIL: AmiTCP: " #amitcp-dir "\n"
+			#sc-assigns
+			"; Start the stack in the background so the loopback interface (lo0) is up.\n"
+			"; Run detaches it -- if the stack ever stalled, the boot is NOT held up.\n"
+			"; No hardware NIC is touched here (that is done manually, once the link\n"
+			"; is ready). GetNetStatus just opens the library, which self-starts.\n"
+			"If EXISTS C:GetNetStatus\n"
+			"  Run >NIL: <NIL: C:GetNetStatus >NIL:\n"
+			"EndIf"
+		))
+	)
+))
+
+; Write the AmiTCP_NG install marker (LIBS:AmiTCP_NG.version): identifies our own
+; install and records the project version. Called by every install path; Uninstall
+; removes it.
+(procedure P_WriteMarker
+(
+	; This procedure writes the version marker and NOTHING else.
+	;
+	; It used to delete the install manifest as well -- cleanup that belongs to
+	; Uninstall, pasted into the one procedure every INSTALL path calls, and called
+	; by each of them immediately after P_WriteManifest had just written it. The
+	; manifest therefore never survived an install, and since both Uninstall
+	; branches drive their work from (foreach #manifest ...), Uninstall removed
+	; nothing, restored nothing, and said it had done both. The manifest is now
+	; cleared where it is actually finished with, at the end of P_Uninstall.
+	;
+	; Rewrite fresh (not append), so repeated upgrades leave a single clean line.
+	(if (>= (exists #ng-marker (noreq)) 1)
+		(delete #ng-marker (prompt "Refreshing the AmiTCP_NG version marker") (help @delete-help)))
+	(textfile
+		(dest #ng-marker)
+		(append (cat "$VER: AmiTCP_NG " #ng-version "\n"))
+	)
+))
+
+; ===========================================================================
+;  UPGRADE (foreign stack, e.g. Roadshow): back up its library + commands and install
+;  ours over them. Upgrading an existing AmiTCP_NG is P_UpgradeOurs instead.
+; ===========================================================================
+(procedure P_Upgrade
+(
+	(set #backup-note "")
+
+	(P_SetupConfig)
+
+	; Back up the existing library once (never clobber an earlier backup), and only if a
+	; library is actually there to back up -- #existing can be true off S:Network-Startup
+	; alone (e.g. after a full-install Uninstall removed the library but left the startup),
+	; and copyfiles on a missing source would abort the whole install.
+	;
+	; This one stays a COPY while the C: command backups are renames, and the
+	; difference is deliberate. The install of our library just below carries
+	; (confirm "expert"), so an expert user can decline it and the script carries on
+	; -- and after a rename there would then be no bsdsocket.library on the machine
+	; at all. That cannot happen to the commands, whose bulk copy is unconditional.
+	; The cost is one duplicated library in LIBS: for the length of the install,
+	; against a whole duplicated command set in C:, which is what actually threatened
+	; to fill a small partition.
+	(if (and (>= (exists "LIBS:bsdsocket.library" (noreq)) 1)
+		 (= (exists "LIBS:bsdsocket.library.orig" (noreq)) 0))
+	(
+		(copyfiles
+			(prompt "Backing up your existing bsdsocket.library")
+			(help @copyfiles-help)
+			(source "LIBS:bsdsocket.library")
+			(dest "LIBS:")
+			(newname "bsdsocket.library.orig")
+		)
+		; APPEND. Every other contributor to #backup-note appends, and this one
+		; assigning is safe only because it happens to run first -- exactly the
+		; shape of the bug that silently dropped messages out of P_DbNote.
+		(set #backup-note (cat #backup-note
+			"\nYour original library saved as 'bsdsocket.library.orig'."))
+	))
+
+	(complete 40)
+
+	; Drop AmiTCP_NG in place. copyfiles (not copylib) because we deliberately replace
+	; whatever is there regardless of its version number.
+	(copyfiles
+		(prompt "Installing the AmiTCP_NG bsdsocket.library")
+		(help @copyfiles-help)
+		(source #lib-source)
+		(dest "LIBS:")
+		(newname "bsdsocket.library")
+		(confirm "expert")
+	)
+
+	(P_InstallUserGroup)
+
+	(complete 75)
+
+	; Install our own Roadshow-compatible commands OVER the existing stack's tools.
+	; A library-only swap is not enough: Roadshow's own AddNetInterface (and the other
+	; config tools) drive AmiTCP_NG down an interface-configuration path that hangs --
+	; its BeginInterfaceConfig wait never completes against our library -- leaving the
+	; machine unable to bring an interface up. We therefore replace the command set too.
+	; Each original command is backed up once (to C:<name>.orig, never clobbering an
+	; earlier backup) so an Uninstall can restore it. Our commands are validated to
+	; bring a DHCP interface up on a machine that previously ran Roadshow.
+	;
+	; RENAMED, not copied. The bulk copyfiles below immediately writes our version
+	; over the name we just vacated, so a copy only ever existed to leave the old
+	; file briefly in place -- and it charged the user's C: for the privilege. A
+	; whole Roadshow command set duplicated into C: is real space on a partition
+	; that is often small and, on a floppy install, may simply not be there; the
+	; install would then fail partway with C: half replaced. A rename is a
+	; directory entry change: no second copy, nothing to run out of, and no need to
+	; measure the free space first. Uninstall already puts these back with (rename).
+	(foreach #tools-source "#?"
+		(if (and (>= (exists (tackon "C:" @each-name) (noreq)) 1)
+			 (= (exists (tackon "C:" (cat @each-name ".orig")) (noreq)) 0))
+		(
+			(rename (tackon "C:" @each-name) (tackon "C:" (cat @each-name ".orig"))
+				(prompt "Backing up your existing " @each-name)
+				(help "Your original command is moved aside to C:" @each-name
+					".orig, where Uninstall can find it and put it back.")
+			)
+			; Name them, as the other two install paths do. This path displaces the
+			; most files of the three -- it is the one that runs on a machine with a
+			; whole rival stack installed -- and it was the only one that reported
+			; the fact as a single generic sentence.
+			(set #backup-count (+ #backup-count 1))
+		))
+	)
+	; Record the install BEFORE the commands are written, not after.
+	;
+	; The loop above has just moved the user's files out from under their own
+	; names. If the run stops between here and the end of the copy below -- disk
+	; full, a write error, the Installer's own Stop button -- those names exist
+	; only as <name>.orig, and Uninstall is the thing that puts them back. But
+	; Uninstall refuses to act without #ng-marker and does its work from the
+	; manifest, so writing both afterwards meant the one failure that needs a
+	; rollback was the one failure that could not be rolled back.
+	;
+	; Written after the backup loop, because on the update path that loop reads the
+	; PREVIOUS manifest to tell our own binaries from the user's.
+	(P_WriteManifest)
+	(P_WriteMarker)
+
+	(copyfiles
+		(prompt "Installing the AmiTCP_NG network commands into C:")
+		(help @copyfiles-help)
+		(source #tools-source)
+		(dest "C:")
+		(all)
+	)
+
+	(makedir "DEVS:NetInterfaces" (infos))
+	(P_InstallStartup)
+	; Offer to carry over a user's saved Roadshow tunables (policy only -- the
+	; speed-related ones stay ours; see P_ImportRoadshow).
+	(P_ImportRoadshow)
+
+	(complete 100)
+
+	(P_DbNote)
+	(P_BackupNote)
+	(message (cat
+		"AmiTCP_NG has replaced your stack and network commands.\n"
+		#backup-note
+		#moved-note
+		"\nYour interface configuration is untouched and drives\n"
+		"AmiTCP_NG with no time limit. The 'AmiTCP' drawer is at:\n"
+		"  " #amitcp-dir "\n"
+		#db-note
+		"\nReboot to start using AmiTCP_NG."
+	))
+))
+
+; ===========================================================================
+;  FULL INSTALL: no existing stack -- install the library AND our full tool set.
+; ===========================================================================
+(procedure P_FullInstall
+(
+	(P_SetupConfig)
+
+	; Insurance: this path is only meant for a clean machine, but if a
+	; bsdsocket.library is somehow present, never overwrite it without a backup.
+	(if (and (>= (exists "LIBS:bsdsocket.library" (noreq)) 1)
+		 (= (exists "LIBS:bsdsocket.library.orig" (noreq)) 0))
+		(copyfiles
+			(prompt "Backing up the existing bsdsocket.library")
+			(help @copyfiles-help)
+			(source "LIBS:bsdsocket.library")
+			(dest "LIBS:")
+			(newname "bsdsocket.library.orig")
+		)
+	)
+
+	; The library.
+	(copyfiles
+		(prompt "Installing bsdsocket.library into LIBS:")
+		(help @copyfiles-help)
+		(source #lib-source)
+		(dest "LIBS:")
+	)
+
+	(P_InstallUserGroup)
+
+	(complete 25)
+
+	; Our complete set of Roadshow-compatible commands, so Roadie, NetMon and
+	; existing scripts drive the stack unchanged -- plus the general-purpose
+	; clients (ftp, netstat, ping, arp, traceroute, tftp, nslookup, sntp) and
+	; the new tools. See P_Preview for the full list.
+	;
+	; BACK UP FIRST, exactly as P_Upgrade does. This loop was missing here, and
+	; the asymmetry was backwards: the upgrade path at least knows a stack is
+	; present, while THIS path runs on a machine we have decided has no stack --
+	; which is precisely the machine that may have a standalone C:ftp or C:ping
+	; from some other package. None of the four "existing stack" signals fires
+	; for those, so a full install used to overwrite them with no backup and no
+	; mention, and a later Uninstall then deleted ours too, leaving the user
+	; with nothing where their command had been.
+	;
+	; Renamed rather than copied, for the reason given in P_Upgrade: the name is
+	; overwritten by the bulk copy immediately afterwards, so copying only bought a
+	; second copy of the user's file and the C: space to hold it.
+	(foreach #tools-source "#?"
+		(if (and (>= (exists (tackon "C:" @each-name) (noreq)) 1)
+			 (= (exists (tackon "C:" (cat @each-name ".orig")) (noreq)) 0))
+		(
+			(rename (tackon "C:" @each-name) (tackon "C:" (cat @each-name ".orig"))
+				(prompt "Backing up your existing " @each-name)
+				(help "Your original command is moved aside to C:" @each-name
+					".orig, where Uninstall can find it and put it back.")
+			)
+			; Say so afterwards rather than doing it silently. Several of our
+			; names are generic (ftp, ping, netstat), so even on a machine with
+			; no TCP/IP stack this can displace something installed for another
+			; purpose entirely -- the user should be told which.
+			(set #backup-count (+ #backup-count 1))
+		))
+	)
+	; Record the install BEFORE the commands are written -- see the same block in
+	; P_Upgrade for why. The full-install sentinel goes down here too: it is what
+	; selects the branch of Uninstall that would undo this, so leaving it to the end
+	; meant an install that failed part-way could not be undone at all.
+	(P_WriteManifest)
+	(P_WriteMarker)
+	(textfile
+		(dest #fullinstall-marker)
+		(append (cat "AmiTCP_NG full-install marker. Created by the AmiTCP_NG installer "
+			"so its Uninstall can tell a full install from an upgrade. Safe to delete "
+			"only if you will not use Uninstall.\n"))
+	)
+
+	(copyfiles
+		(prompt "Installing the AmiTCP_NG network commands into C:")
+		(help @copyfiles-help)
+		(source #tools-source)
+		(dest "C:")
+		(all)
+	)
+	(complete 45)
+
+	; Network startup script.
+	(copyfiles
+		(prompt "Installing S:Network-Startup")
+		(help @copyfiles-help)
+		(source #nstart-source)
+		(dest "S:")
+	)
+	(complete 60)
+
+	; DEVS:NetInterfaces (where the user drops interface config files) and a
+	; localhost hosts file under DEVS:Internet.
+	(makedir "DEVS:NetInterfaces"
+		(prompt "Creating DEVS:NetInterfaces")
+		(help @makedir-help)
+		(infos)
+	)
+	; Only if there is not one already. The shipped file is a two-line example
+	; containing nothing but localhost, and copyfiles overwrites by default --
+	; with "force" defeating protection bits on top -- so this used to destroy a
+	; populated static host table silently, with no backup and no mention, at
+	; Novice level. DEVS:Internet is not one of the signals that says "a stack is
+	; already here", so a machine with a real hosts file reaches this path
+	; perfectly easily.
+	(if (and (= (exists "data/Devs/Internet/hosts" (noreq)) 1)
+		 (= (exists "DEVS:Internet/hosts" (noreq)) 0))
+	(
+		(makedir "DEVS:Internet" (infos))
+		(copyfiles
+			(prompt "Installing example DEVS:Internet/hosts")
+			(help @copyfiles-help)
+			(source "data/Devs/Internet/hosts")
+			(dest "DEVS:Internet")
+			(optional "force" "askuser")
+		)
+	))
+	(complete 75)
+
+	; Example interface configurations into SYS:Storage/NetInterfaces for the user to
+	; copy into DEVS:NetInterfaces and edit.
+	(makedir "SYS:Storage/NetInterfaces"
+		(prompt "Creating SYS:Storage/NetInterfaces")
+		(help @makedir-help)
+		(infos)
+	)
+	(copyfiles
+		(prompt "Installing example interface configurations")
+		(help @copyfiles-help)
+		(source "data/Storage/NetInterfaces")
+		(dest "SYS:Storage/NetInterfaces")
+		(all)
+	)
+
+	(complete 90)
+
+	(P_InstallStartup)
+	; Offer to carry over a user's saved Roadshow tunables (policy only -- the
+	; speed-related ones stay ours; see P_ImportRoadshow).
+	(P_ImportRoadshow)
+
+	(complete 100)
+
+	; A full install can still land on an existing db/ drawer: Uninstall deliberately
+	; leaves the AmiTCP drawer behind, so a later "clean" install can find files there.
+	(P_DbNote)
+	(P_BackupNote)
+	(message (cat
+		"AmiTCP_NG is installed, with its full command set.\n"
+		#backup-note
+		#moved-note
+		"\nThe 'AmiTCP' drawer is at " #amitcp-dir "\n"
+		#db-note
+		"\nThe network is NOT started at boot. Copy an example from\n"
+		"SYS:Storage/NetInterfaces into DEVS:NetInterfaces, edit it,\n"
+		"then 'Execute S:Network-Startup' -- see the ReadMe. Reboot\n"
+		"to activate the AmiTCP: assign."
+	))
+))
+
+; ===========================================================================
+;  UPGRADE OURS: an existing AmiTCP_NG is already installed -- just replace the library
+;  and commands with this version. No NEW .orig backups are made (this is our own
+;  stack; any original foreign-stack backup from the first upgrade is preserved so
+;  Uninstall still restores the truly-original stack). Config is left as-is.
+; ===========================================================================
+(procedure P_UpgradeOurs
+(
+	(P_SetupConfig)
+
+	(copyfiles
+		(prompt "Updating the AmiTCP_NG bsdsocket.library")
+		(help @copyfiles-help)
+		(source #lib-source)
+		(dest "LIBS:")
+		(newname "bsdsocket.library")
+		(confirm "expert")
+	)
+
+	(P_InstallUserGroup)
+
+	; Back up anything in C: that is NOT already recorded as one of ours.
+	;
+	; This path had no backup at all, on the reasoning that everything with our
+	; names is already ours. That holds only for names that shipped in the
+	; release the user already has -- and the command set has grown, adding
+	; exactly the generic names (ftp, ping, netstat, nslookup, tftp, arp,
+	; traceroute, sntp). Upgrading from an earlier AmiTCP_NG therefore
+	; overwrote a user's standalone C:ftp with no backup and no mention, and
+	; the later Uninstall deleted ours and had nothing to put back.
+	;
+	; The manifest is what makes this safe: a name we installed before is in
+	; there, so it is skipped, and only genuinely new names are backed up. That
+	; is the distinction the previous release could not draw, which is why
+	; simply pasting the other loop here would have filed OUR OWN binaries as
+	; the user's originals.
+	;
+	; #ours-list is what keeps this honest, and Main works it out (see "WHICH NAMES
+	; IN C: ARE ALREADY OURS?"): the manifest when the machine has one, otherwise
+	; what the release it was installed by actually shipped.
+	;
+	; Gating the whole loop off when there was no manifest was wrong in a way worth
+	; recording: it made the first upgrade of every existing installation skip the
+	; backup entirely, so the EIGHT names new in this release went straight over
+	; whatever held them -- and three of those names are shipped by Roadshow itself.
+	;
+	; Renamed rather than copied, for the reason given in P_Upgrade: the name is
+	; overwritten by the bulk copy immediately afterwards, so copying only bought a
+	; second copy of the user's file and the C: space to hold it.
+	(foreach #tools-source "#?"
+		(if (and (and (>= (exists (tackon "C:" @each-name) (noreq)) 1)
+			      (= (exists (tackon "C:" (cat @each-name ".orig")) (noreq)) 0))
+			 (= (exists (tackon #ours-list @each-name) (noreq)) 0))
+		(
+			(rename (tackon "C:" @each-name) (tackon "C:" (cat @each-name ".orig"))
+				(prompt "Backing up your existing " @each-name)
+				(help "Your original command is moved aside to C:" @each-name
+					".orig, where Uninstall can find it and put it back.")
+			)
+			(set #backup-count (+ #backup-count 1))
+		))
+	)
+	; Record the install BEFORE the commands are written -- see the same block in
+	; P_Upgrade for why.
+	;
+	; The order is load-bearing on THIS path in particular: the loop above reads the
+	; previous manifest to tell our own binaries from the user's, so rewriting it
+	; any earlier would make every name look like one of ours and no backup would
+	; ever be taken again.
+	(P_WriteManifest)
+	(P_WriteMarker)
+
+	(copyfiles
+		(prompt "Updating the AmiTCP_NG network commands in C:")
+		(help @copyfiles-help)
+		(source #tools-source)
+		(dest "C:")
+		(all)
+	)
+
+	(makedir "DEVS:NetInterfaces" (infos))
+	(P_InstallStartup)
+	; Offer to carry over a user's saved Roadshow tunables (policy only -- the
+	; speed-related ones stay ours; see P_ImportRoadshow).
+	(P_ImportRoadshow)
+
+	(P_DbNote)
+	(P_BackupNote)
+	(message (cat
+		"AmiTCP_NG has been updated to version " #ng-version ".\n\n"
+		"The library and network commands were replaced; your\n"
+		"interface configuration is untouched.\n"
+		; The backup loop above fills #backup-note in and this message used to drop
+		; it on the floor -- so the one path that can quietly displace a command of
+		; the user's (a name this release has newly taken) was the one path that
+		; never said which. The other two install paths both print it.
+		#backup-note
+		#moved-note
+		#db-note
+		"\nReboot to start using the updated AmiTCP_NG."
+	))
+))
+
+; ===========================================================================
+;  UNINSTALL: roll back. If we backed up a previous library (an upgrade), restore it and
+;  the original commands; else, if a full install of ours is detected, remove what it
+;  added; otherwise change nothing (so a repeated Uninstall never harms restored files).
+; ===========================================================================
+; ===========================================================================
+;  P_RemoveStandard -- take the STANDARD layout back out of LIBS: and C:.
+;
+;  This is the body Uninstall has always had, lifted out unchanged so there is
+;  ONE copy of it. Two callers now: Uninstall, and the dispatch when a machine
+;  switches from standard to self-contained.
+;
+;  FILE WORK AND #undo-note/#undo-done ONLY -- no messages. Uninstall prints its
+;  own closing message after calling this; the layout switch prints nothing,
+;  because "your previous files have been restored, now reboot" is a lie in the
+;  middle of an install that is about to put AmiTCP_NG back in a drawer.
+;
+;  Reachable only when #have-std is 1, which already implies one of .orig or
+;  #fullinstall-marker is present, so the branch choice below stays correct.
+; ===========================================================================
+(procedure P_RemoveStandard
+(
+	(if (>= (exists "LIBS:bsdsocket.library.orig" (noreq)) 1)
+	(
+		; --- undo an UPGRADE: restore the originals we backed up ---
+		(if (>= (exists "LIBS:bsdsocket.library" (noreq)) 1)
+			(delete "LIBS:bsdsocket.library"
+				(prompt "Removing the AmiTCP_NG library") (help @delete-help)))
+		(rename "LIBS:bsdsocket.library.orig" "LIBS:bsdsocket.library"
+			(prompt "Restoring your previous bsdsocket.library") (help "This moves your backed-up original file back into place."))
+
+		; Undo the command set this install actually put there -- driven by the
+		; MANIFEST, not by the archive we happen to be running. Enumerating
+		; data/C meant uninstalling with a different version left our extra
+		; commands behind AND stranded the user's <name>.orig forever, because
+		; no later run would ever look for that name again.
+		(foreach #ours-list "#?"
+		(
+			(if (>= (exists (tackon "C:" @each-name) (noreq)) 1)
+				(delete (tackon "C:" @each-name)
+					(prompt "Removing our " @each-name) (help @delete-help)))
+			(if (>= (exists (tackon "C:" (cat @each-name ".orig")) (noreq)) 1)
+				(rename (tackon "C:" (cat @each-name ".orig")) (tackon "C:" @each-name)
+					(prompt "Restoring your previous " @each-name)
+					(help "This moves your backed-up original command back into place.")))
+		))
+
+		; usergroup.library, which needs one more test than the stack library does.
+		; The branch we are in was entered because bsdsocket.library.orig exists, and
+		; that says nothing about usergroup: upgrading over a stack that had no
+		; usergroup.library at all leaves ours installed with no .orig beside it. So
+		; remove ours unconditionally, and only restore if there is something to
+		; restore -- an unguarded rename would fail on exactly that machine.
+		(if (>= (exists "LIBS:usergroup.library" (noreq)) 1)
+			(delete "LIBS:usergroup.library"
+				(prompt "Removing the AmiTCP_NG usergroup.library") (help @delete-help)))
+		(if (>= (exists "LIBS:usergroup.library.orig" (noreq)) 1)
+			(rename "LIBS:usergroup.library.orig" "LIBS:usergroup.library"
+				(prompt "Restoring your previous usergroup.library")
+				(help "This moves your backed-up original file back into place.")))
+
+		; Say what actually happened. bsdsocket.library is always restored on
+		; this branch (its .orig existing is what selects the branch), but
+		; usergroup.library only if there was one to restore -- a stack that
+		; never had one leaves no backup, and claiming we put back a file that
+		; never existed is the kind of message that makes a user go looking for
+		; it. Built conditionally, the way #backup-note and #db-note already are.
+		(if (>= (exists "LIBS:usergroup.library" (noreq)) 1)
+			(set #undo-note "Your previous bsdsocket.library, usergroup.library and network commands have been restored.")
+			(set #undo-note "Your previous bsdsocket.library and network commands have been restored.")
+		)
+		(set #undo-done 1)
+	)
+	; No upgrade backup is present. Only tear anything down if a FULL install of OURS is
+	; actually here -- detected by our own full-install sentinel (#fullinstall-marker),
+	; which only a full install writes and only this branch removes. An upgrade never
+	; creates it, so a SECOND consecutive Uninstall (after an upgrade was rolled back and
+	; its .orig backups consumed) finds no marker and falls through to the no-op branch,
+	; never mistaking the restored originals for our install. Because the marker's name is
+	; unmistakably ours it cannot pre-exist from Roadshow or anything else.
+	(if (>= (exists #fullinstall-marker (noreq)) 1)
+	(
+		; --- undo a FULL install: remove the library and every command we shipped ---
+		(if (>= (exists "LIBS:bsdsocket.library" (noreq)) 1)
+			(delete "LIBS:bsdsocket.library"
+				(prompt "Removing the AmiTCP_NG library") (help @delete-help)))
+		(if (>= (exists "LIBS:usergroup.library" (noreq)) 1)
+			(delete "LIBS:usergroup.library"
+				(prompt "Removing the AmiTCP_NG usergroup.library") (help @delete-help)))
+		; A full install is only offered on a machine with no stack, but a
+		; usergroup.library could still have been there on its own and been backed up
+		; by P_InstallUserGroup's insurance copy. Put it back if so.
+		(if (>= (exists "LIBS:usergroup.library.orig" (noreq)) 1)
+			(rename "LIBS:usergroup.library.orig" "LIBS:usergroup.library"
+				(prompt "Restoring your previous usergroup.library")
+				(help "This moves your backed-up original file back into place.")))
+
+		; Delete exactly the commands we install, by enumerating our own C:
+		; payload -- then put back anything we displaced.
+		;
+		; The restore half used to be missing here, and only on this branch: a
+		; full install now backs up a command it would overwrite (a standalone
+		; C:ftp or C:ping from some other package), so without this the user's
+		; original survived the install and was then stranded as ftp.orig by the
+		; uninstall, leaving them with no working ftp at all -- while the ReadMe
+		; promised it would be put back. Same loop the upgrade branch already
+		; had; the backup and the restore have to be added as a pair. Driven by
+		; the manifest, for the same reason as the upgrade branch above.
+		(foreach #ours-list "#?"
+		(
+			(if (>= (exists (tackon "C:" @each-name) (noreq)) 1)
+				(delete (tackon "C:" @each-name)
+					(prompt "Removing " @each-name) (help @delete-help)))
+			(if (>= (exists (tackon "C:" (cat @each-name ".orig")) (noreq)) 1)
+				(rename (tackon "C:" (cat @each-name ".orig")) (tackon "C:" @each-name)
+					(prompt "Restoring your previous " @each-name)
+					(help "This moves your backed-up original command back into place.")))
+		))
+
+		; Remove the sentinel last, so a repeated Uninstall becomes a clean no-op.
+		(delete #fullinstall-marker (prompt "Removing the AmiTCP_NG install marker") (help @delete-help))
+		; A stray pre-existing usergroup.library, if there was one, has just been
+		; put back by the restore above -- mention it, or someone who forgot they
+		; had one years ago gets no hint that it reappeared.
+		(if (>= (exists "LIBS:usergroup.library" (noreq)) 1)
+			(set #undo-note (cat #undo-note "The AmiTCP_NG libraries and commands have been removed, and the usergroup.library that was here before was restored."))
+			(set #undo-note (cat #undo-note "The AmiTCP_NG libraries and commands have been removed."))
+		)
+		(set #undo-done 1)
+	)
+	(
+		; --- detected, but nothing to roll back with ---
+		; NOT "no installation was detected": #have-std is 1 or we would not be
+		; here. What is missing is a .orig backup or the full-install sentinel --
+		; the install-uninstall-install-again machine, which the comment above
+		; documents. Saying "nothing was detected" here also contradicted the
+		; self-contained note appended after us, in the same requester.
+		; APPEND, like every other branch, so call order stops mattering.
+		(set #undo-note (cat #undo-note
+			"The files in LIBS: and C: were left alone: this machine has no "
+			"backup and no install manifest, so there was nothing to say what "
+			"belonged to whom."))
+	)))
+))
+
+(procedure P_Uninstall
+(
+	(set #undo-note "")		; appended to by the cleanup procedures, so it must start empty
+	; Did a branch below actually roll something back? Only then is the install
+	; manifest finished with (see the end of this procedure).
+	(set #undo-done 0)
+
+	; Which list of command names do we undo?
+	;
+	; The manifest -- the record of what THIS machine had installed -- whenever it
+	; is there, because it is the only list that stays right when you uninstall
+	; with a different version of the archive than you installed with.
+	;
+	; But it only exists from this revision onwards. Every machine running a
+	; released AmiTCP_NG has our marker and no manifest, and driving the loops
+	; straight off it made Uninstall a silent no-op on exactly those machines: not
+	; one command removed, not one <name>.orig renamed back, and a closing message
+	; claiming both had happened.
+	;
+	; The fallback must NOT be this archive's own payload. That distinction deletes
+	; user files: these loops do (delete C:<name>) for every name in the list, and
+	; this archive ships eight names v4.1.5 never installed; on a v4.1.5 machine
+	; those eight are the user's, carry no .orig because we never displaced them,
+	; and would be deleted outright by an Uninstall run straight from this archive.
+	;
+	; So Uninstall uses the very same #ours-list as the install paths, worked out in
+	; Main. It is the same question -- "what did we put here?" -- and it had drifted
+	; into two answers.
+	;
+	; Residual, stated honestly. The legacy list is a superset of what the oldest
+	; releases installed: v4.1.0-4.1.4 shipped 11 of its 17 names, and rxprofile
+	; only ever shipped in betas. So on one of those an Uninstall can still delete
+	; a user's own ftp, netstat, nslookup, sntp, tftp or rxprofile. That is much
+	; narrower than the released installer managed -- it enumerated whatever the
+	; archive in your hand happened to carry -- and the manifest ends it for good
+	; from this revision on.
+
+	; Nothing at all unless OUR marker is present.
+	;
+	; The branch used to be chosen by a stray LIBS:bsdsocket.library.orig, or by
+	; the full-install sentinel, and neither is written by every install path --
+	; P_Upgrade skips the library backup when there was no library to back up,
+	; and writes no sentinel. That state is reached by the most ordinary sequence
+	; there is: install, uninstall (which leaves S:Network-Startup behind), then
+	; install again -- the second install takes the upgrade path, records nothing
+	; either test can see, and the second Uninstall reported "nothing was
+	; removed" while leaving the library and every command in place. It then made
+	; it worse by deleting the version marker anyway, so the NEXT install backed
+	; up our own library as if it were the user's, and the one after that
+	; "restored" it to them.
+	;
+	; #ng-marker is written by every install path without exception, so it is the
+	; only honest test for "is this ours". The .orig files below now only choose
+	; restore-versus-delete per file; they no longer choose the branch.
+	; Gate on what is actually installed, not on the marker alone: a self-contained
+	; install writes the same marker but nothing into LIBS:/C:, and a stale marker
+	; on a machine with neither layout present is not an installation.
+	(if (and (= #have-std 0) (= #have-self 0))
+	(
+		(message "No AmiTCP_NG installation was found on this machine, so "
+			 "nothing has been changed.")
+		(exit (quiet))
+	))
+
+	; Clean whichever layouts are actually present. A machine carrying residue of
+	; both (an aborted switch) gets both cleaned rather than only the first found.
+	(if (= #have-std 1)  (P_RemoveStandard))
+	(if (= #have-self 1)
+	(
+		(P_RemoveSelfContained)
+		; APPEND. P_RemoveStandard may have just set its own #undo-note, and on a
+		; machine carrying both layouts a plain (set) here would throw that away --
+		; the user would be told about the drawer and never told their previous
+		; stack had been restored into LIBS:. This script has shipped exactly that
+		; bug once before (the backup-note/db-note assign-instead-of-append).
+		(set #undo-done 1)
+		; Separator only when there is something to separate FROM. On a
+		; self-contained-only uninstall #undo-note is still "", and an
+		; unconditional "\n\n" opened the final requester with two blank lines --
+		; two lines of a ~13-line budget that clips rather than scrolls.
+		;
+		; Keyed on #have-std rather than on the note's length: P_RemoveStandard
+		; runs iff #have-std is 1 and now leaves a note on ALL THREE of its
+		; branches, so this is exactly "did anything write a note before us".
+		; (strlen) would read better and is in the checker's function table, but
+		; it appears nowhere in this script nor in the 3.0b2 reference, and an
+		; unattested form is the kind of thing the Installer rejects at PARSE
+		; time -- i.e. before any of this has a chance to work.
+		(set #undo-sep "")
+		(if (= #have-std 1) (set #undo-sep "\n\n"))
+		(set #undo-note (cat #undo-note #undo-sep
+			 "The AmiTCP_NG files have been removed from its drawer. "
+			 "Your configuration was left in place."))
+	))
+
+	; Clear the install manifest -- HERE, at the point it has finished being read,
+	; and only when a branch above actually acted on it.
+	;
+	; Not on the no-op branch: that one leaves our commands in place, so throwing
+	; away the record of which commands they are would strand them permanently --
+	; no later run could ever identify them again, and the user's <name>.orig files
+	; would never be renamed back.
+	;
+	; The existence test is not decoration: the manifest is absent on every machine
+	; installed by a released version, and it was lost when this block was moved
+	; here out of P_WriteMarker, where it had always had one.
+	(if (and (= #undo-done 1) (>= (exists #manifest (noreq)) 1))
+	(
+		(foreach #manifest "#?"
+			(delete (tackon #manifest @each-name)))
+		(delete #manifest (prompt "Removing the AmiTCP_NG install record")
+			(help @delete-help))
+	))
+
+	; Remove the AmiTCP_NG version marker -- but ONLY if something was actually
+	; rolled back.
+	;
+	; It used to go unconditionally, which contradicted the branch right above it:
+	; the no-op branch deliberately keeps the manifest so a later run can still
+	; identify our commands, and then this deleted the very marker that lets a later
+	; run get that far (the gate at the top of this procedure exits without it). The
+	; machine still has our library and our commands, so it should still say so.
+	(if (and (= #undo-done 1) (>= (exists #ng-marker (noreq)) 1))
+		(delete #ng-marker (prompt "Removing the AmiTCP_NG version marker") (help @delete-help)))
+
+	; Drop the AmiTCP: assign (this session) and neutralise the S:User-Startup hook by
+	; replacing our tagged block with a harmless comment.
+	;
+	; Also gated, because the no-op branch means the library and the commands are
+	; still installed. Stripping the assign and the startup lines out from under a
+	; working installation, while reporting "nothing was removed", left a stack that
+	; could not find its own database -- the one outcome worse than either doing the
+	; job or leaving well alone.
+	(if (= #undo-done 1)
+	(
+		(makeassign "AmiTCP" (safe))
+		(startup #app
+			(prompt "Removing the AmiTCP_NG lines from S:User-Startup")
+			(help @startup-help)
+			(command "; AmiTCP_NG has been uninstalled")
+		)
+	))
+
+	(if (= #undo-done 1)
+		(message (cat
+			#undo-note "\n\n"
+			"Your 'AmiTCP' drawer and your interface configuration in DEVS:NetInterfaces "
+			"were left in place; delete them by hand if you no longer want them.\n\n"
+			"Please reboot your Amiga to complete the rollback."
+		))
+		; The no-op case, told properly. "Nothing was removed" on its own reads like
+		; a failure and leaves the user with no idea what state the machine is in.
+		(message (cat
+			"AmiTCP_NG is installed on this machine, but this installer cannot find\n"
+			"the record of what it replaced -- there is no backed-up library and no\n"
+			"full-install marker.\n\n"
+			"Nothing has been changed. The alternative was to delete files with\n"
+			"nothing to put back in their place.\n\n"
+			"To remove it by hand, IN THIS ORDER:\n\n"
+			"  1. The AmiTCP_NG commands in C: (listed in '" #ours-list "').\n"
+			"  2. 'LIBS:bsdsocket.library' and 'LIBS:usergroup.library'.\n"
+			"  3. The AmiTCP_NG block in 'S:User-Startup', and the AmiTCP: assign.\n"
+			"  4. LAST of all, '" #ng-marker "' (and '" #manifest "' if present).\n\n"
+			; The order is not tidiness. Deleting the marker first makes the next
+			; run see a foreign stack rather than ours, and its upgrade path would
+			; then move whatever of our commands were left in C: aside as though
+			; they were the user's own files -- and report them as such.
+			"Leaving the marker until last matters: without it, running this\n"
+			"installer again treats what is left as somebody else's stack."
+		))
+	)
+))
+
+; ===========================================================================
+;  Build #cmd-list (and #cmd-n, the count) from the commands this archive really
+;  carries, for Preview to show.
+;
+;  Preview used to carry a hand-written list of twelve names. Twice that many are
+;  installed (and a beta archive carries one more again). Every command added since that list was written -- ping, netstat,
+;  ftp, tftp, nslookup, sntp, arp, traceroute and the new tools -- went in without
+;  being named, and those are precisely the generic names most likely to collide
+;  with something the user already has in C:. A preview that under-reports what it
+;  will overwrite is worse than no preview, because it was believed.
+;
+;  Reading the payload drawer means the list cannot drift from what is shipped
+;  again: add a command to the archive and Preview names it, with no second place
+;  to remember to edit.
+; ===========================================================================
+;  It also builds #clash-list / #clash-n: the names that are in C: RIGHT NOW and
+;  would be moved aside to <name>.orig. That is the part a user actually needs --
+;  "we install ftp" only matters to someone who has an ftp of their own -- and it
+;  is answerable here, so Preview answers it instead of describing the rule and
+;  leaving them to check two dozen names by hand.
+;
+;  The test is a copy of the one the install loops use, so the two cannot disagree:
+;  a file must be there, must not already have a .orig beside it (an earlier backup
+;  is never clobbered, so that name gets overwritten without a new one), and on an
+;  update must not be recorded in the manifest as ours from last time.
+(procedure P_CommandList
+(
+	(set #cmd-list "")
+	(set #cmd-n 0)
+	(set #clash-list "")
+	(set #clash-n 0)
+
+	; Preview reads the SAME #ours-list the install will use (worked out in Main),
+	; so it cannot describe an install that will not happen -- and it reads it
+	; without writing anything, which is why the legacy list is a drawer in the
+	; archive rather than something the install has to seed first.
+	;
+	; usergroup.library needs saying separately: it is not a C: command, so the
+	; clash list below does not cover it, and the update branch of Preview was the
+	; one place that never mentioned it.
+	(set #ug-note "")
+	(if (and (= #ours 1) (= #ug-ours 0))
+		(if (and (>= (exists "LIBS:usergroup.library" (noreq)) 1)
+			 (= (exists "LIBS:usergroup.library.orig" (noreq)) 0))
+			(set #ug-note (cat
+				"  * Move LIBS:usergroup.library aside to .orig first: this release\n"
+				"    is the first to install one, so the one you have is not ours.\n"))
+		)
+	)
+
+	(foreach #tools-source "#?"
+	(
+		; THREE names per line, not four. Long lines in a requester cannot be
+		; relied on to wrap, so the breaks are put in here -- and the break is by
+		; COUNT while the limit is a WIDTH. Our longest names run to 21
+		; characters (ConfigureNetInterface, CheckAmiTCPNGConfig,
+		; ManageNetInterfaces), and foreach returns directory order, not the order
+		; they are listed in the build script -- so the long ones can land together.
+		; Four of them plus indent and separators comes to 87 columns and is cut
+		; off; three is 67 and always fits.
+		;
+		; (- n (* (/ n 3) 3)) is n modulo 3: the Installer has no modulo operator,
+		; and its (/) is integer division, which makes this the standard spelling.
+		(if (= #cmd-n 0)
+			(set #cmd-list (cat "    " @each-name))
+			(if (= (- #cmd-n (* (/ #cmd-n 3) 3)) 0)
+				(set #cmd-list (cat #cmd-list ",\n    " @each-name))
+				(set #cmd-list (cat #cmd-list ", " @each-name))
+			)
+		)
+		(set #cmd-n (+ #cmd-n 1))
+
+		; Would this name displace a file of the user's?
+		(set #cl-skip 0)
+		(if (= (exists (tackon "C:" @each-name) (noreq)) 0)
+			(set #cl-skip 1))
+		(if (>= (exists (tackon "C:" (cat @each-name ".orig")) (noreq)) 1)
+			(set #cl-skip 1))
+		; Only on the update path is the manifest meaningful: it records what WE
+		; put there last time, and those are not the user's files. On the other
+		; paths there is no manifest of ours to consult, and consulting a stale
+		; one left behind by a removed install would under-report -- which is the
+		; exact failure this whole procedure exists to end.
+		; #have-std, NOT #ours. #ours is 1 for a self-contained-only machine, which
+		; has never put a single file in C: -- so every name matched here would be
+		; the USER'S own file, skipped from the clash list, and then renamed .orig
+		; by an install that had just promised to move nothing of theirs aside.
+		(if (and (= #have-std 1)
+			 (>= (exists (tackon #ours-list @each-name) (noreq)) 1))
+			(set #cl-skip 1))
+
+		(if (= #cl-skip 0)
+		(
+			(if (= #clash-n 0)
+				(set #clash-list (cat "    " @each-name))
+				(if (= (- #clash-n (* (/ #clash-n 3) 3)) 0)
+					(set #clash-list (cat #clash-list ",\n    " @each-name))
+					(set #clash-list (cat #clash-list ", " @each-name))
+				)
+			)
+			(set #clash-n (+ #clash-n 1))
+		))
+	))
+
+	; One sentence naming exactly what would move, or saying plainly that nothing
+	; would. Built here so all three Preview branches say the same true thing.
+	; Careful with the zero case: on an update every one of those names IS in C: --
+	; they are ours, and correctly excluded. The claim to make is about the user's
+	; files, not about what is in the drawer.
+	(if (= #clash-n 0)
+		(set #clash-note
+			"\n  * Move nothing of yours aside: none of those names belongs to a file of yours.")
+		(set #clash-note (cat
+			"\n  * Move " #clash-n " file(s) of yours aside first, renamed to '<name>.orig'\n"
+			"    so nothing is lost, and put back by Uninstall:\n\n" #clash-list))
+	)
+))
+
+; ===========================================================================
+;  PREVIEW: describe what an install would do, changing nothing.
+; ===========================================================================
+(procedure P_Preview
+(
+	(P_CommandList)
+	; #have-std, NOT #ours: a self-contained-only machine sets #ours but would get
+	; a FULL standard install, not an update, so the UPDATE plan below describes
+	; the wrong thing entirely -- including "replace LIBS:bsdsocket.library" on a
+	; machine where we would be touching LIBS: for the first time.
+	(if #have-std
+		(set #plan (cat
+			"An AmiTCP_NG UPDATE would be performed (version " #ng-version "):\n\n"
+			"  * Replace LIBS:bsdsocket.library and LIBS:usergroup.library.\n"
+			; The one branch where the usergroup rule changed was the one that did
+			; not mention it. On a machine with no manifest -- every machine running
+			; a released version -- the usergroup.library present is NOT ours, and
+			; the install really does back it up. #clash-note covers C: only.
+			#ug-note
+			"  * Write " #cmd-n " commands into C: (named on the next screen).\n"
+			"  * Keep DEVS:NetInterfaces and every setting in your AmiTCP drawer,\n"
+			"    adding only settings this release introduces.\n"
+			"  * Point AmiTCP: at " #amitcp-dir ", and rewrite the AmiTCP_NG\n"
+			"    lines in S:User-Startup to name it.\n"
+			"  * Leave any pre-AmiTCP_NG library backup alone, for Uninstall."
+		))
+	(if #existing
+		(set #plan (cat
+			"An UPGRADE would be performed (an existing bsdsocket.library was found):\n\n"
+			"  * Create " #amitcp-dir "/db, install the network database, and\n"
+			"    assign AmiTCP: to it.\n"
+			"  * Move LIBS:bsdsocket.library aside to .orig (an existing backup is\n"
+			"    never overwritten) and install ours. Same for usergroup.library.\n"
+			"  * Write " #cmd-n " commands into C: (named on the next screen).\n"
+			"  * Add the AmiTCP: assign to S:User-Startup, with a background touch\n"
+			"    that brings the loopback interface up. No network card is started\n"
+			"    at boot -- you do that when the link is ready.\n"
+			"\nDEVS:NetInterfaces is left untouched. The commands are replaced\n"
+			"because Roadshow's own config tools drive AmiTCP_NG down a path\n"
+			"that hangs; Uninstall restores your originals."
+		))
+		(set #plan (cat
+			"A FULL INSTALL would be performed (no existing stack was found):\n\n"
+			"  * Create " #amitcp-dir "/db, install the network database, and\n"
+			"    assign AmiTCP: to it.\n"
+			"  * Install LIBS:bsdsocket.library and LIBS:usergroup.library (moving\n"
+			"    an existing usergroup.library aside to .orig first).\n"
+			"  * Write " #cmd-n " commands into C: (named on the next screen).\n"
+			"  * Install S:Network-Startup and example interface configurations\n"
+			"    into SYS:Storage/NetInterfaces.\n"
+			"  * Install an example DEVS:Internet/hosts -- only if you have none.\n"
+			"    An existing host table is never touched.\n"
+			"  * Add the AmiTCP: assign to S:User-Startup, with a background touch\n"
+			"    that brings the loopback interface up. No network card is started\n"
+			"    at boot -- you do that when the link is ready."
+		))
+	))
+	; An existing configuration being carried to the drawer just chosen is a real
+	; change to the machine, so Preview has to say it will happen. Reported off
+	; #have-cfg, not #cfg-moved: the latter is set by the install itself, which by
+	; definition has not run.
+	(if (and (= #have-cfg 1)
+		 (= (exists (tackon #amitcp-dir "db/AmiTCP.config") (noreq)) 0))
+		(set #plan (cat #plan
+			"\n  * Copy the AmiTCP configuration already on this machine into\n"
+			"    " #amitcp-dir "/db, so choosing this location does not leave your\n"
+			"    settings behind. The drawer it is in now is only read."
+		))
+	)
+	; Preview must describe everything an install would do, including the offer
+	; to carry settings over -- otherwise it under-reports.
+	(if (exists "ENVARC:Roadshow" (noreq))
+		(set #plan (cat #plan
+			"\n  * Offer to carry over your saved Roadshow settings (IP forwarding,\n"
+			"    ICMP redirects, subnets-are-local, TTL, mask replies, UDP\n"
+			"    checksums). Speed settings are not -- AmiTCP_NG sizes those from\n"
+			"    this machine. Your Roadshow configuration is only read."
+		))
+	)
+	(message #plan
+		(prompt "Preview -- nothing has been changed on your system.")
+	)
+	; The command list gets a requester of its own rather than being pasted onto
+	; the end of the plan. Together they came to nearly thirty lines, and the
+	; Installer gives a message no scrollbar -- on a 640x200 screen the tail simply
+	; would not be there, and the tail is the part that names what gets displaced.
+	(message (cat
+		"These are the " #cmd-n " commands that would be written into C:\n\n"
+		#cmd-list "\n"
+		#clash-note
+	)
+		(prompt "Preview -- nothing has been changed on your system.")
+	)
+))
+
+; ===========================================================================
+;  Main
+; ===========================================================================
+
+(welcome (cat
+	"This will install AmiTCP_NG, an open TCP/IP stack for AmigaOS "
+	"providing a drop-in 'bsdsocket.library'."
+))
+
+; ---------------------------------------------------------------------------
+; PRE-RELEASE GATE. Before the CPU check, before any question, before anything is
+; read or written -- because the point of it is that some people should stop here.
+;
+; Refusing by default is the whole design. The Installer answers every question
+; itself at Novice level, so a default of "yes" would put a test build on the
+; machine of precisely the person least equipped to deal with it, without ever
+; showing them this text. Defaulting to no means the careless path is the safe one.
+; ---------------------------------------------------------------------------
+(if (= #ng-prerelease 1)
+(
+	; The answer goes into a variable and the variable is tested, rather than
+	; comparing an (askbool ...) form in place. Both halves of that are patterns
+	; the shipped installer already uses; testing a question inline is not, and
+	; unattested constructions in this file have now cost one broken release.
+	; Testing for NO also avoids an (if) whose first branch is ().
+	(set #pre-ok (askbool
+		; ELEVEN LINES, and it has to stay that way: this requester shows about 13
+		; and there is no scrollbar, so anything past the bottom is simply not
+		; there -- including the question itself. Keep the lines short too; long
+		; ones are clipped, not wrapped.
+		(prompt "*** PRE-RELEASE TEST BUILD -- NOT A RELEASE ***\n\n"
+			"AmiTCP_NG " #ng-version " is unfinished software, for testing.\n\n"
+			"  * It replaces your TCP/IP stack and network commands.\n"
+			"  * It has NOT had the testing a release gets.\n"
+			"  * These files are replaced without notice.\n\n"
+			"Back up first, and know how to boot without it.\n\n"
+			"Install this pre-release anyway?")
+		(help "A test build, not a finished release.\n\n"
+			"No stops the installer now, having changed nothing.\n\n"
+			"Say Yes only if you mean to help test it, you have a backup, and "
+			"you can recover this machine if its networking stops working.\n\n"
+			"For a version to USE, take the newest release NOT marked as a "
+			"pre-release.")
+		(default 0)))
+	(if (= #pre-ok 0)
+		(abort "Nothing was installed and nothing has been changed.\n\n"
+			"For a version to use, take the newest AmiTCP_NG release "
+			"that is not marked as a pre-release."))
+))
+
+; ---------------------------------------------------------------------------
+; Refuse a CPU-specific archive on a CPU that cannot run it. FIRST, before any
+; question is asked or any file is touched: past this point the script writes to
+; S:User-Startup, and a machine that Gurus at boot cannot be talked out of it.
+;
+; Ranked, never matched exactly -- (database "cpu") reports a 68060 as "68040"
+; on older Installer versions, so an equality test would reject the fastest
+; machines we support. "At least" is the only safe comparison.
+;
+; (database "cpu") is read ONCE into a variable and the variable is used
+; everywhere after. Assigning a database lookup to a name is what the shipped
+; AmiTCP 3.0b2 script does; calling it inside a comparison, and again inside an
+; (abort), is not a form anything here is known to accept -- and this whole guard
+; runs before the first question, so if it is rejected nobody can install at all.
+(set #cpu-name (database "cpu"))
+
+(set #this-cpu 0)
+(if (= #cpu-name "68010") (set #this-cpu 10))
+(if (= #cpu-name "68020") (set #this-cpu 20))
+(if (= #cpu-name "68030") (set #this-cpu 30))
+(if (= #cpu-name "68040") (set #this-cpu 40))
+(if (= #cpu-name "68060") (set #this-cpu 60))
+
+(if (< #this-cpu #ng-cpu)
+	; Arguments passed straight to (abort), not wrapped in a (cat). The shipped
+	; AmiTCP 3.0b2 script aborts with a plain run of strings; (abort (cat ...))
+	; is not a form anything here is known to accept.
+	(abort "This archive holds the 680" #ng-cpu " build of AmiTCP_NG, but this "
+		"Amiga has a " #cpu-name ".\n\n"
+		"It would install without complaint and then crash on the next "
+		"reboot, because part of it runs at start-up -- so this stops here "
+		"instead.\n\n"
+		"Use the plain AmiTCP_NG archive (no CPU suffix in its name). That "
+		"one runs on every Amiga, and on this machine it is the right "
+		"choice, not a compromise.")
+)
+
+; Detect an existing TCP/IP stack from SEVERAL independent signals, to pick UPGRADE
+; vs FULL INSTALL automatically (a full install over an existing stack would be
+; destructive, and at novice level a question can be silently answered by default).
+(set #existing 0)
+(if (>= (exists "LIBS:bsdsocket.library" (noreq)) 1) (set #existing 1))
+(if (>= (exists "C:AddNetInterface"      (noreq)) 1) (set #existing 1))
+(if (>= (exists "DEVS:NetInterfaces"     (noreq)) 1) (set #existing 1))
+(if (>= (exists "S:Network-Startup"      (noreq)) 1) (set #existing 1))
+
+; Is the existing stack OUR OWN AmiTCP_NG (vs a foreign stack such as Roadshow)? Our
+; installer drops #ng-marker on every install, so its presence means "ours" -> a
+; straight version upgrade rather than a foreign-stack replace.
+; SELF-CONTAINED detection. Two signals, deliberately: the library alone is not
+; proof, because AmiTCP: is the CLASSIC assign name -- the very layout this option
+; reproduces -- so another assign-based stack would otherwise look like ours and
+; get overwritten or deleted with no backup. The drawer must also carry OUR marker.
+;
+; Both probes go through the AmiTCP: assign, which may not exist (fresh machine)
+; or may point at unmounted media. (noreq) makes that fail to 0 -- a false
+; NEGATIVE, which is the safe direction: we treat the machine as fresh rather than
+; acting on a drawer we cannot see.
+(set #have-self 0)
+(if (and (>= (exists "AmiTCP:Libs/bsdsocket.library" (noreq)) 1)
+	 (>= (exists "AmiTCP:Libs/AmiTCP_NG.version"  (noreq)) 1)) (set #have-self 1))
+
+; STANDARD detection. Also two signals: a library in LIBS: is not proof it is
+; ours, and the marker alone is not proof the install is still there.
+(set #have-std 0)
+(if (and (>= (exists "LIBS:bsdsocket.library" (noreq)) 1)
+	 (>= (exists #ng-marker (noreq)) 1)) (set #have-std 1))
+
+; #ours is now DERIVED from what is actually on disk, in this one place. Everything
+; downstream (#ours-gen/#ours-list, P_InstallUserGroup, P_CommandList, Preview, the
+; .orig restore loop) keeps reading #ours unchanged. NOTHING dispatches on it --
+; see the Main dispatch, which routes on #have-std/#have-self directly. A stale
+; marker with nothing else present now correctly reads 0 and gets a full install,
+; which is a fix: such a machine needs S:Network-Startup and the example configs
+; that the upgrade path never writes.
+(set #ours 0)
+(if (or #have-std #have-self) (set #ours 1))
+
+; Is there already an AmiTCP configuration drawer on this machine? We cannot ask
+; WHERE it is -- the Installer will not turn an assign back into a path -- but the
+; AmiTCP: assign reaches it, which is enough both to warn about the destination
+; question and to copy the contents wherever the user sends us (P_SetupConfig).
+;
+; (noreq) is what makes this safe on a machine with no such assign: it suppresses
+; the "please insert volume AmiTCP:" requester and simply answers 0.
+(set #have-cfg 0)
+(if (>= (exists "AmiTCP:db/AmiTCP.config" (noreq)) 1) (set #have-cfg 1))
+
+; Can we look inside a file? Needed by the version test below and by P_MergeFile.
+; Worked out once, here, rather than separately in each place that wants it --
+; Preview never calls P_SetupConfig, so a copy living in there was unavailable to
+; exactly the run that has to describe what the install would decide.
+(set #cansearch 0)
+(if (>= (exists "C:Search" (noreq)) 1) (set #cansearch 1))
+
+; ---------------------------------------------------------------------------
+;  WHICH NAMES IN C: ARE ALREADY OURS?
+;
+;  Every path that must not mistake our own binaries for the user's files reads
+;  the answer from here -- the update path's backup loop, Preview's account of it,
+;  usergroup.library, and Uninstall's delete/restore loops. One decision, made once,
+;  because when this was decided separately in each place the copies disagreed:
+;  one of them fell back to THIS archive's payload, which on an older machine names
+;  eight commands we never installed -- and Uninstall deletes what the list names.
+;
+;  #ours-gen says whether the machine already has the current generation of the
+;  install (the full command set plus usergroup.library), whatever list said so.
+; ---------------------------------------------------------------------------
+(set #ours-gen  0)
+(set #ours-list #legacy)
+
+(if (>= (exists #manifest (noreq)) 1)
+	; A manifest: the machine tells us itself, exactly, and no guessing is needed.
+	(
+		(set #ours-list #manifest)
+		(set #ours-gen  1)
+	)
+	; No manifest, so the machine predates one. Ask whether it is nonetheless a
+	; COMPLETE 4.1.6 beta: the marker names 4.1.6 AND both commands that only a
+	; complete build installs are present. All three must agree.
+	;
+	; If C:Search is missing we cannot ask, and we keep the older answer. That
+	; asymmetry is deliberate and worth stating plainly: guessing "older" costs a
+	; backup of our own binary, wrongly described to the user as theirs, which
+	; Uninstall then restores -- irritating, recoverable, nothing lost. Guessing
+	; "current" overwrites a file of the user's with no backup at all, and has
+	; Uninstall delete it. Only one of those is undoable.
+	(if (and (= #ours 1) (= #cansearch 1))
+	(
+		(set #proof 0)
+		(if (and (>= (exists #proof-a (noreq)) 1)
+			 (>= (exists #proof-b (noreq)) 1))
+			(set #proof 1))
+		; The return code goes into a variable before it is compared, the way
+		; P_MergeFile has always done it -- that form is in the shipped installer,
+		; comparing a (run ...) in place is not.
+		(set #ng-rc (run (cat "C:Search >NIL: \"" #ng-marker "\" SEARCH \""
+					#legacy-cutover "\" QUIET")))
+		(if (and (= #proof 1) (= #ng-rc 0))
+		(
+			(set #ours-list #legacy416)
+			(set #ours-gen  1)
+		))
+	))
+)
+
+; usergroup.library ships for the first time in this release, so it is ours only
+; on a machine of the current generation. On anything older the library present
+; belongs to somebody else (Roadshow's, or AmiTCP 3.0b2's) and must be backed up.
+(set #ug-ours 0)
+(if (and (= #ours 1) (= #ours-gen 1)) (set #ug-ours 1))
+
+; Choose the action.
+(set #action
+	(askchoice
+		(prompt "What would you like to do?")
+		(help "Install ... put AmiTCP_NG on this machine (it upgrades an existing "
+			"stack in place, or does a full install on a clean machine).\n\n"
+			"Uninstall ... roll back a previous AmiTCP_NG install: restore the "
+			"library (and command) that were backed up, or remove what a full "
+			"install added.\n\n"
+			"Preview ... show exactly what an install would do, without changing "
+			"anything.\n\n" @askchoice-help)
+		(choices "Install AmiTCP_NG"
+			 "Uninstall / roll back"
+			 "Preview (change nothing)")
+		(default 0)
+	)
+)
+
+(if (= #action 1)
+	; ---- Uninstall ----
+	(P_Uninstall)
+	; ---- Install or Preview: both need the destination ----
+	(
+		(P_AskDest)
+		(if (= #action 2)
+			(P_Preview)
+			(
+				(P_AskLayout)
+				; ---------------------------------------------------------
+				;  DISPATCH. Routes on WHAT IS ON DISK (#have-std/#have-self)
+				;  crossed with WHAT THE USER CHOSE THIS RUN (#want-self).
+				;  It must NOT route on #ours: that now reads 1 for a
+				;  self-contained machine too, and sending one of those into
+				;  P_UpgradeOurs is exactly how a self-contained install gets
+				;  silently converted back to standard.
+				; ---------------------------------------------------------
+				(if (= #want-self 1)
+				(
+					; -> self-contained. Clear a standard install out first,
+					;    or its copies stay in LIBS:/C: and, because Assign
+					;    ADD appends, the OLD library is the one that loads.
+					(if (= #have-std 1) (P_RemoveStandard))
+					(P_InstallSelfContained)
+					; P_RemoveStandard restores whatever stack we originally
+					; displaced. If that put a library back into LIBS:, it is
+					; searched BEFORE our assign and will be the one that loads
+					; -- the opposite of what was just asked for. Say so rather
+					; than leave the user wondering why nothing changed.
+					(if (>= (exists "LIBS:bsdsocket.library" (noreq)) 1)
+						(message "AmiTCP_NG is installed in its own drawer.\n\n"
+							 "NOTE: there is still a bsdsocket.library in "
+							 "LIBS:. LIBS: is searched before the assign, "
+							 "so THAT library will be used, not this "
+							 "one.\n\n"
+							 "Move or remove it when you want AmiTCP_NG to "
+							 "be the active stack."))
+				)
+				(
+					; -> standard. Clear a self-contained drawer out first,
+					;    for the same reason in reverse.
+					; #existing counts DEVS:NetInterfaces, which a
+					; self-contained install creates and its removal
+					; deliberately leaves behind -- so a machine that has only
+					; ever been self-contained would look like "a stack is
+					; already here" and get P_Upgrade, which never installs
+					; S:Network-Startup or the example configs. Switching FROM
+					; self-contained with no standard install present is a
+					; first standard install, so treat it as one.
+					(if (= #have-self 1)
+					(
+						(P_RemoveSelfContained)
+						(if (= #have-std 0) (set #existing 0))
+					))
+					(if #have-std (P_UpgradeOurs)
+					    (if #existing (P_Upgrade) (P_FullInstall)))
+				))
+			)
+		)
+	)
+)
+
+;  Every path above ends with its own (message ...) saying exactly what happened and
+;  where things went. (exit) on its own would then ALSO print the Installer's built-in
+;  completion trailer -- "<app> can be found in your <dest> drawer" -- built from
+;  @app-name and @default-dest. We never set @default-dest, so that line came out as
+;  the Installer's placeholders ("Test App ... Work drawer"): wrong app, wrong place,
+;  after we had just told the user the truth. (quiet) suppresses it.
+(exit (quiet))

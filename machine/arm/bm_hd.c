@@ -240,6 +240,7 @@ void bm_hd_boot(const char *t)
     }
     /* no drive is added by Pi4000 itself - a real A4000 has only the
        drives it is given */
+    bm_cd_boot(t);                       /* v1.42: the disc in the CD drive */
 }
 
 /* RTG: uaegfx.card's wishes (bm_hd.h), for aga_hvs.c; 0 without a page */
@@ -283,6 +284,8 @@ uint32_t bm_hd_map(uint32_t map_base, uint32_t off)
     for (int i = 0; i < nunits; i++)
         memcpy((void *)&s->unit_info[i], &units[i].info, sizeof units[i].info);
     s->state = BMHD_IDLE;
+    bm_cd_attach(&s->cd);                /* v1.42 */
+    bm_anet_attach(&s->net);             /* v1.43 */
     {   /* RTG: the card memory Emu68 set aside (vc4-mem), for uaegfx.card */
         extern uintptr_t vid_base;
         extern uint32_t vid_memory;
@@ -741,7 +744,8 @@ volatile uint64_t bm_hd_last_req;     /* when the Amiga last used a drive (switc
 void bm_hd_service(void)
 {
     volatile struct bmhd_shared *s = __atomic_load_n(&page, __ATOMIC_ACQUIRE);
-    if (!s || s->state != BMHD_REQ) return;
+    if (!s) return;
+    if (s->state != BMHD_REQ) { bm_cd_poll(); return; }   /* v1.42: a disc change, between requests */
     __asm__ volatile("dmb ish" ::: "memory");
     s->state = BMHD_BUSY;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(bm_hd_last_req));
@@ -833,7 +837,14 @@ void bm_hd_service(void)
         __asm__ volatile("dsb ish; sev" ::: "memory");
         return;
     }
-    if (un >= (uint32_t)nunits) res = -1;
+    if (un == BMHD_CD_UNIT) {                    /* v1.42: the CD drive */
+        res = cmd == BMHD_CD_READ ? bm_cd_read(lba, n, s->data) : -9;
+        if (res < 0) {
+            static uint32_t nlog;
+            if (nlog++ < 50) kprintf("[BM-CD] read %u + %u -> %d\n", lba, n, res);
+        }
+    }
+    else if (un >= (uint32_t)nunits) res = -1;
     else if (n == 0 || n > BMHD_BUF / 512u || lba >= units[un].blocks || n > units[un].blocks - lba) res = -2;
     else if (cmd == BMHD_WRITE && units[un].readonly) res = -3;
     else if (cmd != BMHD_READ && cmd != BMHD_WRITE) res = -4;

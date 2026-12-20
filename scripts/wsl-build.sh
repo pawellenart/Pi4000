@@ -2,8 +2,8 @@
 # Pi4000: build from a Windows checkout, inside Ubuntu on WSL.
 #
 #   scripts/wsl-build.sh setup        install the packages (sudo apt), once
-#   scripts/wsl-build.sh [3|4|500]    build both kernels, or only one
-#                                     (500: the Pi 500 kernel, in progress)
+#   scripts/wsl-build.sh [3|4|500]    build all three kernels, or only one
+#                                     (500: the Pi 500 kernel)
 #   scripts/wsl-build.sh image        kernels, Pi firmware and the SD image
 #   scripts/wsl-build.sh pi500        the Pi 500 test cards (docs/PI500.md):
 #                                     stage 1, or with pi500-amiga stage 2
@@ -77,11 +77,11 @@ kernels() {
 
 case "${1:-all}" in
     setup) setup ;;
-    all)   sync_tree; kernels 3 4 ;;
+    all)   sync_tree; kernels 3 4 500 ;;
     3|4|500) sync_tree; kernels "$1" ;;
     test)  sync_tree; bash "$DST/scripts/run-host-tests.sh" ;;
     image)
-        sync_tree; kernels 3 4
+        sync_tree; kernels 3 4 500
         bash "$DST/scripts/setup.sh"
         bash "$DST/scripts/make-image.sh"
         mkdir -p "$SRC/work/out"

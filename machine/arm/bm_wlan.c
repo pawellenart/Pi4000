@@ -693,7 +693,8 @@ static uint8_t rxb[2048 + 64] __attribute__((aligned(8)));
 static uint8_t txb[2048 + 512] __attribute__((aligned(8)));
 static uint8_t ioc_resp[1600];
 static int ioc_resp_len, ioc_resp_status, ioc_waiting;
-static uint16_t ioc_want;
+static uint16_t ioc_want, ioc_want_min;   /* v1.43: retries of one setting take any of their answers */
+static int ioc_retry;                     /* inside iovar_set3/ioctl_set3 after the first try */
 static uint32_t rx_frames, tx_frames, rx_drops, tx_drops, ev_count, rx_bcast, rx_mcast, rx_data;
 
 static void handle_frame(uint8_t *f, uint32_t len);
@@ -808,6 +809,7 @@ static int ioctl_x(int set, uint32_t cmd, const void *in, uint32_t inlen, void *
     put32(p + 24, 0);
     if (in && inlen) memcpy(p + 28, in, inlen);
     ioc_want = ioc_id;
+    if (!ioc_retry) ioc_want_min = ioc_id;
     ioc_waiting = 1;
     ioc_resp_len = -1;
     if (send_frame(0, p, 12 + 16 + plen)) { ioc_waiting = 0; return -2; }
@@ -840,13 +842,17 @@ static int iovar_set_int(const char *name, uint32_t v) { uint8_t b[4]; put32(b, 
 static int iovar_set3(const char *name, const void *data, uint32_t len)
 {
     int rc = 0;
-    for (int k = 0; k < 3; k++) { rc = iovar_set(name, data, len); if (!rc) break; }
+    /* the same setting again: a late answer to an earlier try counts too
+       (the Pi 400's chip takes over 2 s for some, e.g. after the CLM) */
+    for (int k = 0; k < 3; k++) { ioc_retry = k > 0; rc = iovar_set(name, data, len); if (!rc) break; }
+    ioc_retry = 0;
     return rc;
 }
 static int ioctl_set3(uint32_t cmd, uint32_t v)
 {
     int rc = 0;
-    for (int k = 0; k < 3; k++) { uint8_t b[4]; put32(b, v); rc = ioctl_x(1, cmd, b, 4, 0, 0); if (!rc) break; }
+    for (int k = 0; k < 3; k++) { uint8_t b[4]; put32(b, v); ioc_retry = k > 0; rc = ioctl_x(1, cmd, b, 4, 0, 0); if (!rc) break; }
+    ioc_retry = 0;
     return rc;
 }
 static int iovar_get(const char *name, void *out, uint32_t len)
@@ -957,7 +963,7 @@ static void scan_finish(void)
     for (int i = 0; i < w_ntmp; i++) w_nets[i] = w_scan_tmp[i];
     w_nnets = w_ntmp;
     scanning = 0;
-    kprintf("[WLAN] scan: %d network(s)\n", w_ntmp);
+    kprintf("[WLAN] scan: %d network(s) (%u ms)\n", w_ntmp, (uint32_t)(us_now() / 1000));
 }
 
 static void handle_event(const uint8_t *e, uint32_t n)
@@ -1030,7 +1036,7 @@ static void handle_frame(uint8_t *f, uint32_t len)
         if (n < 16) return;
         uint32_t fl = get32(p + 8);
         uint16_t id = (uint16_t)(fl >> 16);
-        if (!ioc_waiting || id != ioc_want) return;
+        if (!ioc_waiting || (uint16_t)(id - ioc_want_min) > (uint16_t)(ioc_want - ioc_want_min)) return;
         uint32_t st = get32(p + 12);
         int len2 = (int)n - 16;
         if (len2 > (int)sizeof ioc_resp) len2 = sizeof ioc_resp;
@@ -1460,6 +1466,8 @@ static void disassoc(void)
 }
 
 static uint64_t join_t;
+static uint64_t join_retry_at;             /* v1.43: 0 = no second try planned */
+static uint32_t join_retries;
 static int start_join(void)
 {
     if (!events_ok) events_set();
@@ -1544,6 +1552,7 @@ void bm_wlan_request_on(int on)
 void bm_wlan_request_scan(void) { w_want_scan = 1; }
 void bm_wlan_request_join(const char *ssid, const char *pw, int secure)
 {
+    join_retry_at = 0; join_retries = 0;                       /* a new wish: count from the start */
     scpy(w_join_ssid, ssid, sizeof w_join_ssid);
     scpy(w_join_pw, pw ? pw : "", sizeof w_join_pw);
     w_join_secure = secure;
@@ -1602,6 +1611,7 @@ void bm_wlan_service(void)
             kprintf("[WLAN] off\n");
         }
         w_state = BM_WLAN_OFF;
+        join_retry_at = 0; join_retries = 0;
         go(S_IDLE);
         return;
     }
@@ -1613,7 +1623,7 @@ void bm_wlan_service(void)
         w_err[0] = 0;
         w_nnets = 0;
         w_state = BM_WLAN_STARTING;
-        kprintf("[WLAN] starting\n");
+        kprintf("[WLAN] starting (%u ms)\n", (uint32_t)(t / 1000));
         if (!restarting) start_tries = 0;
         restarting = 0;
         pwr_tries = 0;
@@ -1759,7 +1769,7 @@ void bm_wlan_service(void)
         if (proto_init()) { if (start_again("firmware did not answer")) return; fail(L("Firmware does not answer", "Firmware antwortet nicht")); return; }
         w_state = BM_WLAN_READY;
         start_tries = 0;
-        kprintf("[WLAN] ready (SDIO errors so far %u)\n", sd_errs);
+        kprintf("[WLAN] ready (SDIO errors so far %u, %u ms)\n", sd_errs, (uint32_t)(us_now() / 1000));
         go(S_RUN);
         w_want_scan = w_want_scan || !w_want_join;
         return;
@@ -1791,6 +1801,10 @@ void bm_wlan_service(void)
     if (w_want_scan && (scanning || scan_again_at)) w_want_scan = 0;   /* one is under way already */
     if (scan_again_at && t >= scan_again_at && !scanning) { scan_again_at = 0; start_scan(); }
     if (scanning && t - scan_t > 15000000) scan_finish();
+    if (join_retry_at && t >= join_retry_at && w_state == BM_WLAN_READY && !w_want_join && !scanning && !scan_again_at) {
+        join_retry_at = 0;
+        w_want_join = 1;                                       /* not in the last list: it searches first */
+    }
     if (w_want_join && !scanning && !scan_again_at) {
         int known = 0;
         for (int i = 0; i < w_nnets; i++) if (!strcmp(w_nets[i].ssid, w_join_ssid)) known = 1;
@@ -1823,7 +1837,8 @@ void bm_wlan_service(void)
         if (ok) {
             scpy(w_cur_ssid, w_join_ssid, sizeof w_cur_ssid);
             w_state = BM_WLAN_CONNECTED;
-            kprintf("[WLAN] connected to \"%s\"\n", w_cur_ssid);
+            kprintf("[WLAN] connected to \"%s\" (%u ms)\n", w_cur_ssid, (uint32_t)(t / 1000));
+            join_retries = 0;
             joining = 0;
             /* the firmware must not answer ARP itself (it does not know our
                address): every ARP request goes to lwIP */
@@ -1866,6 +1881,17 @@ void bm_wlan_service(void)
             w_state = BM_WLAN_READY;
             disassoc();
             hs_on = 0;
+            /* v1.43: the network not found or the join failed (not the
+               password): look again by itself - 5, 10, 20, then every 30 s.
+               Before, only a restart helped (the Pi 400's first search,
+               5 GHz and DFS channels, misses an access point now and then) */
+            int pw_wrong = w_join_secure && (join_done || join_fail == 215 || join_fail == 202 || join_fail == 223 || join_fail == 214) && !keyed;
+            if (!pw_wrong && w_join_ssid[0]) {
+                uint32_t wait = join_retries < 3 ? 5000000u << join_retries : 30000000u;
+                join_retries++;
+                join_retry_at = us_now() + wait;
+                kprintf("[WLAN] trying again in %u s\n", wait / 1000000);
+            }
         }
     } else if (w_state == BM_WLAN_CONNECTED && !link_up) {
         kprintf("[WLAN] connection lost - joining again\n");

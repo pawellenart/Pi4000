@@ -14,8 +14,8 @@ u=open('undef.txt').read().split(); c=set(open('calls.txt').read().split())
 open('stubs.c','w').write('\n'.join(['long %s(void){return 0;}'%s if s in c else 'long %s[512];'%s for s in u])+'\n')
 PY
 aarch64-linux-gnu-gcc -O0 -w -c stubs.c -o stubs.o && aarch64-linux-gnu-gcc -static -o osd main.o stubs.o
-qemu-aarch64 ./osd ${OSD_LANG:-1} 1 6 2 top.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 1 2 3 display.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 0 3 0 drives.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 9 0 3 floppy.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 8 0 0 welcome.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 7 0 0 help0.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 7 1 0 help1.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 7 2 0 help2.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 0 13 0 helprow.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 10 0 0 off.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 1 9 1 wlan.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 11 0 1 wlanlist.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 12 0 0 wlanpw.ppm
+qemu-aarch64 ./osd ${OSD_LANG:-1} 1 6 2 top.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 1 2 3 display.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 0 3 0 drives.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 9 0 3 floppy.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 8 0 0 welcome.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 7 0 0 help0.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 7 1 0 help1.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 7 2 0 help2.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 0 13 0 helprow.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 10 0 0 off.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 1 9 1 wlan.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 11 0 1 wlanlist.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 12 0 0 wlanpw.ppm; qemu-aarch64 ./osd ${OSD_LANG:-1} 13 0 5 pick.ppm
 python3 -c "
 from PIL import Image
-for n in ['top','display','drives','floppy','welcome','help0','help1','help2','helprow','off','wlan','wlanlist','wlanpw']: Image.open(n+'.ppm').save(n+'.png')"
+for n in ['top','display','drives','floppy','welcome','help0','help1','help2','helprow','off','wlan','wlanlist','wlanpw','pick']: Image.open(n+'.ppm').save(n+'.png')"
 echo "$w/top.png $w/display.png $w/drives.png $w/floppy.png"

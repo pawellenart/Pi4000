@@ -850,6 +850,10 @@ void frf_tinyusb_host_main(void)
         tuh_task_ext(0,false);
         frf_tinyusb_xpad_task(); /* vendor class Xbox controllers, CPU1 only */
         frf_tinyusb_pad_retry_task(); /* RC9-style initial HID pad retry */
+        {   /* 2W_Amiga: a USB sound card (frf_tinyusb_audio.c) */
+            extern void frf_tinyusb_audio_task(void);
+            frf_tinyusb_audio_task();
+        }
         /* UA-700 diagnostics: max once every 5 s, never from USB IRQ. */
         const uint32_t ua_now=tusb_time_millis_api();
         if((uint32_t)(ua_now-last_ua700_log)>=5000u){

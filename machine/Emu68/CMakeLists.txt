@@ -426,6 +426,7 @@ if(FRF_USB_HOST)
                 ${CMAKE_SOURCE_DIR}/src/frf_usb/tinyusb/frf_r19_hid_descriptor.c
                 ${CMAKE_SOURCE_DIR}/src/frf_usb/tinyusb/frf_r20_hardware_profile.c
                 ${CMAKE_SOURCE_DIR}/src/frf_usb/tinyusb/frf_tinyusb_xpad_vendor.c
+                ${CMAKE_SOURCE_DIR}/src/frf_usb/tinyusb/frf_tinyusb_audio.c
                 ${CMAKE_SOURCE_DIR}/src/frf_usb/frf_usb_mass_board.c
                 ${FRF_TUSB}/tusb.c
                 ${FRF_TUSB}/common/tusb_fifo.c
@@ -434,6 +435,7 @@ if(FRF_USB_HOST)
                 ${FRF_TUSB}/class/hid/hid_host.c
                 ${FRF_TUSB}/class/msc/msc_host.c
                 ${FRF_TUSB}/class/midi/midi_host.c
+                ${FRF_TUSB}/class/audio/audio_host.c
                 ${FRF_TUSB}/portable/synopsys/dwc2/hcd_dwc2.c
                 ${FRF_TUSB}/portable/synopsys/dwc2/dwc2_common.c)
             target_include_directories(Emu68.elf PRIVATE
@@ -446,7 +448,7 @@ if(FRF_USB_HOST)
             endif()
             foreach(FRF_TINYUSB_SRC tusb.c common/tusb_fifo.c host/usbh.c
                     host/hub.c class/hid/hid_host.c class/msc/msc_host.c
-                    class/midi/midi_host.c
+                    class/midi/midi_host.c class/audio/audio_host.c
                     portable/synopsys/dwc2/hcd_dwc2.c
                     portable/synopsys/dwc2/dwc2_common.c)
                 set_property(SOURCE ${FRF_TUSB}/${FRF_TINYUSB_SRC} APPEND PROPERTY
@@ -594,6 +596,7 @@ if(AGA_PISTORM)
             ${AGA_PISTORM}/arm/bm_fat.c
             ${AGA_PISTORM}/arm/bm_cfg.c
             ${AGA_PISTORM}/arm/bm_hd.c
+            ${AGA_PISTORM}/arm/bm_cd.c
             ${AGA_PISTORM}/arm/bm_splash.c
             ${AGA_PISTORM}/arm/bm_log.c
             ${AGA_PISTORM}/arm/bm_mkfs.c
@@ -606,6 +609,7 @@ if(AGA_PISTORM)
             ${AGA_PISTORM}/arm/bm_fat.c
             ${AGA_PISTORM}/arm/bm_cfg.c
             ${AGA_PISTORM}/arm/bm_hd.c
+            ${AGA_PISTORM}/arm/bm_cd.c
             ${AGA_PISTORM}/arm/bm_log.c
             ${AGA_PISTORM}/arm/bm_mkfs.c
             ${AGA_PISTORM}/arm/bm_rtc.c
@@ -636,10 +640,12 @@ if(AGA_PISTORM)
             ${AGA_PISTORM}/arm/bm_netsvc.c
             ${AGA_PISTORM}/arm/bm_smb.c
             ${AGA_PISTORM}/arm/bm_crypto.c
+            ${AGA_PISTORM}/arm/bm_anet.c
             ${PI4000_LWIP_SRC})
         target_include_directories(Emu68.elf PRIVATE ${PI4000_LWIP}/port ${PI4000_LWIP}/src/include)
         set_source_files_properties(${AGA_PISTORM}/arm/bm_wlan.c ${AGA_PISTORM}/arm/bm_net.c
             ${AGA_PISTORM}/arm/bm_netsvc.c ${AGA_PISTORM}/arm/bm_smb.c ${AGA_PISTORM}/arm/bm_crypto.c
+            ${AGA_PISTORM}/arm/bm_anet.c
             PROPERTIES COMPILE_FLAGS "-Wno-unused-parameter -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0")
         set_source_files_properties(${PI4000_LWIP_SRC}
             PROPERTIES COMPILE_FLAGS "-Wno-error -w -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0")

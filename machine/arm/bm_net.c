@@ -190,6 +190,8 @@ static void eth_in(const uint8_t *d, uint32_t n)
 {
     if (!nif_added) return;
     if (log_in > 0) { log_in--; frame_log("in ", d, n); }
+    { extern int bm_anet_from_wlan(const uint8_t *eth, uint32_t n);   /* v1.43: answers for the Amiga */
+      if (bm_anet_from_wlan(d, n)) return; }
     struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)n, PBUF_POOL);
     if (!p) return;
     pbuf_take(p, d, (u16_t)n);
@@ -265,6 +267,13 @@ static void link_apply(int up)
         netif_set_down(&nif);
         kprintf("[NET] link down\n");
     }
+}
+
+/* v1.43 (bm_anet.c): the WLAN interface, while it has an address */
+struct netif *bm_net_nif(void)
+{
+    if (!nif_added || !link_is_up || ip4_addr_isany_val(*netif_ip4_addr(&nif))) return 0;
+    return &nif;
 }
 
 int bm_net_ip(char *out)
@@ -374,13 +383,13 @@ static const char page_html[] =
 "<table><thead><tr><th id=\"h1\"></th><th id=\"h2\"></th><th></th></tr></thead><tbody id=\"list\"></tbody></table>"
 "</main><script>"
 "var en=false,root='adf',dir='adf';"
-"var T={de:['Dateien auf der SD-Karte','Dateien hierher ziehen oder hier klicken','Name','Gr\xC3\xB6" "\xC3\x9F" "e','Neuer Ordner','Ordnername:','frei','l\xC3\xB6" "schen','Wirklich l\xC3\xB6" "schen: ','hochgeladen','Fehler: ','wird vom Amiga benutzt','Kickstart-ROMs','Disketten','Festplatten-Images','Festplatten-Ordner','Einstellungen'],"
-"en:['Files on the SD card','Drop files here or click','Name','Size','New folder','Folder name:','free','delete','Really delete: ','uploaded','Error: ','in use by the Amiga','Kickstart ROMs','Floppies','Hard disk images','Hard disk folders','Settings']};"
+"var T={de:['Dateien auf der SD-Karte','Dateien hierher ziehen oder hier klicken','Name','Gr\xC3\xB6" "\xC3\x9F" "e','Neuer Ordner','Ordnername:','frei','l\xC3\xB6" "schen','Wirklich l\xC3\xB6" "schen: ','hochgeladen','Fehler: ','wird vom Amiga benutzt','Kickstart-ROMs','Disketten','Festplatten-Images','Festplatten-Ordner','Einstellungen','CD-Abbilder','Screenshots'],"
+"en:['Files on the SD card','Drop files here or click','Name','Size','New folder','Folder name:','free','delete','Really delete: ','uploaded','Error: ','in use by the Amiga','Kickstart ROMs','Floppies','Hard disk images','Hard disk folders','Settings','CD images','Screenshots']};"
 "function t(i){return T[en?'en':'de'][i]}"
 "function sz(n){return n>=1073741824?(n/1073741824).toFixed(2)+' GB':n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?Math.round(n/1024)+' KB':n+' B'}"
 "function q(s){return encodeURIComponent(s)}"
 "function msg(s){document.getElementById('msg').textContent=s}"
-"function tabs(){var r=[['rom',12],['adf',13],['hdf',14],['hdd',15],['config',16]],h='';r.forEach(function(x){h+='<button class=\"'+(root==x[0]?'on':'')+'\" onclick=\"go(\\''+x[0]+'\\',\\''+x[0]+'\\')\">'+t(x[1])+'</button>'});document.getElementById('tabs').innerHTML=h}"
+"function tabs(){var r=[['rom',12],['adf',13],['hdf',14],['hdd',15],['iso',17],['config',16],['scr',18]],h='';r.forEach(function(x){h+='<button class=\"'+(root==x[0]?'on':'')+'\" onclick=\"go(\\''+x[0]+'\\',\\''+x[0]+'\\')\">'+t(x[1])+'</button>'});document.getElementById('tabs').innerHTML=h}"
 "function go(r,d){root=r;dir=d;tabs();load()}"
 "function load(){fetch('/api/list?dir='+q(dir)).then(function(r){return r.json()}).then(function(j){"
 "var p=dir.split('/'),h='',acc='';p.forEach(function(s,i){acc+=(i?'/':'')+s;h+=(i?' / ':'')+'<a href=\"#\" onclick=\"go(root,\\''+acc.replace(/'/g,\"\\\\'\")+'\\');return false\">'+s+'</a>'});"
@@ -422,6 +431,7 @@ static int in_use(const char *path)
 {
     for (int u = 0; u < 8; u++) { const char *p = bm_hd_unit_path(u); if (p && p[0] && ieq(p, path)) return 1; }
     for (int d = 0; d < 4; d++) { const char *p = bm_flp_path(d); if (p && p[0] && ieq(p, path)) return 1; }
+    { extern int bm_cd_in_use(const char *path); if (bm_cd_in_use(path)) return 1; }   /* v1.42 */
     return 0;
 }
 
@@ -435,12 +445,12 @@ uint64_t bm_smb_unix_now(void)
     return utc_base ? utc_base + (uint32_t)(bm_wlan_ms() - utc_ms) / 1000u : 0;
 }
 
-/* "adf/Games/x.adf" -> "amiga/adf/Games/x.adf", only below rom, adf, hdf, hdd, config */
+/* "adf/Games/x.adf" -> "amiga/adf/Games/x.adf", only below rom, adf, hdf, hdd, iso, config, scr */
 static int safe_path(const char *in, char *out, int max)
 {
-    static const char *const roots[] = { "rom", "adf", "hdf", "hdd", "config" };
+    static const char *const roots[] = { "rom", "adf", "hdf", "hdd", "iso", "config", "scr" };
     int ok = 0;
-    for (int r = 0; r < 5; r++) {
+    for (int r = 0; r < 7; r++) {
         int l = (int)strlen(roots[r]);
         if (!strncmp(in, roots[r], (size_t)l) && (in[l] == 0 || in[l] == '/')) ok = 1;
     }
@@ -906,6 +916,8 @@ void bm_net_service(void)
     static int booted;
     static uint32_t t0;
     uint32_t t = bm_wlan_ms();
+    { extern void bm_anet_poll(void); bm_anet_poll(); }   /* v1.43: the Amiga's frames - from the start,
+                                                            so its DHCP is answered at once (no WLAN needed) */
     if (!booted) {
         if (!t0) t0 = t ? t : 1;
         if (t - t0 < 9000 || !bm_osd_sd_ok()) return;           /* after the start's own card work */

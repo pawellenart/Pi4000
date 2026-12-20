@@ -872,6 +872,10 @@ static void edid_log(const uint8_t *e, int nb)
    0x7EF00700 (vc4_hdmi_regs.h: HORZB 0x0c8 / 0x0e8, packet RAM). */
 int aga_hdmi_retime(int ntsc)
 {
+    /* 2W_Amiga: on composite there is no HDMI to retime - and reading its
+       registers with the HSM stopped would hang the core. The new standard
+       comes with the restart (sdtv_mode, bm_cfg.c sync_hdmi). */
+    if (aga_composite()) { kprintf("[HDMI] 50/60 Hz: composite - restart needed\n"); return -3; }
     int p3 = aga_is_pi3();
     uint32_t pv = p3 ? 0x7E807000u : 0x7E20A000u;
     uint32_t horzb = p3 ? 0x7E9020C8u : 0x7EF007E8u;

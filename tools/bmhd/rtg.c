@@ -134,12 +134,7 @@ static inline void AddLibrary(struct Library *lib)
     __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr -396(%%a6)\n\tmove.l (%%sp)+,%%a6"
                      : "+r"(a1) : [lbase] "a"(a6) : "d0", "d1", "a0", "cc", "memory");
 }
-static inline void AddTail(APTR list, APTR node)
-{
-    register APTR a0 __asm__("a0") = list; register APTR a1 __asm__("a1") = node; APTR a6 = SysBase;
-    __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr -246(%%a6)\n\tmove.l (%%sp)+,%%a6"
-                     : "+r"(a0), "+r"(a1) : [lbase] "a"(a6) : "d0", "d1", "cc", "memory");
-}
+/* AddTail: amiga.h */
 
 static inline APTR SetFunction(struct Library *lib, LONG off, APTR fn)
 {

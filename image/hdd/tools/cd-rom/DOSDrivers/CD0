@@ -1,0 +1,19 @@
+/* Pi4000: the CD drive CD0 (bmhd.device unit 4) with ODFileSystem */
+FileSystem     = L:ODFileSystem
+Device         = bmhd.device
+Unit           = 4
+Flags          = 0
+Surfaces       = 1
+BlocksPerTrack = 1
+BlockSize      = 2048
+Reserved       = 0
+LowCyl         = 0
+HighCyl        = 0
+Buffers        = 20
+BufMemType     = 0
+StackSize      = 16384
+Priority       = 5
+GlobVec        = -1
+DosType        = 0x43443031
+ForceLoad      = 1
+Activate       = 1

@@ -22,4 +22,6 @@ int frf_hid_gamepad_decode_buttons(const struct frf_hid_map*,const uint8_t*,uint
 int frf_hid_gamepad_decode_buttons_ordered(const struct frf_hid_map*,const uint8_t*,uint16_t,uint32_t*,uint32_t*);
 int frf_hid_gamepad_decode(const struct frf_hid_map*,const uint8_t*,
                            uint16_t,uint16_t*,int*);
+/* 2W_Amiga: forget the learned axis centres of this map (new device in it) */
+void frf_hid_gamepad_forget(const struct frf_hid_map*);
 #endif

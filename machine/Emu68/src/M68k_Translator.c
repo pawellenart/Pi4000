@@ -45,6 +45,77 @@ static inline int globalDisasm() {
 
 struct List ICache[EMU68_HASHSIZE];
 struct List LRU;
+
+#ifdef AGA_PISTORM
+/* Pi4000 v1.44: self-modifying code, the 68000 way (issue #6, Spaceballs -
+   State of the Art). Its polygon clipper writes the numbers it divides and
+   adds by into the immediates of instructions a few bytes further on
+   (move.w d6,$3f8e2 ... divu.w #$8,d6 at $3f8e0) and runs them straight
+   away. A 68000 fetches each instruction when it gets there and sees the new
+   number; translated once, the JIT kept the old one - edges cut at the screen
+   border went wrong and the fill ran across the picture.
+   So: an instruction that names an address near itself in chip RAM marks
+   those words "patched". Every instruction that holds a patched word is
+   translated on its own and checked against memory each time it runs
+   (smc_hot units: never in the quick lookup, CRC on every entry); a unit
+   that already held such a word is dropped. Normal code - and data that only
+   sits near code - is unaffected. */
+#define SMC_CHIP 0x200000u
+static uint8_t smc_hot[SMC_CHIP / 16];          /* bit per 16-bit word */
+static int smc_this_unit;                        /* the unit being built holds a patched word */
+static int smc_stale_self;                       /* ... or got one marked while it was built */
+volatile uint32_t bm_smc_marks, bm_smc_hot_units, bm_smc_dropped;
+static inline int smc_is_hot(uint32_t a, uint32_t len)
+{
+    for (uint32_t x = a & ~1u; x < a + len; x += 2) {
+        if (x >= SMC_CHIP) return 0;
+        uint32_t w = x >> 1;
+        if (smc_hot[w >> 3] & (1u << (w & 7))) return 1;
+    }
+    return 0;
+}
+static void smc_mark(uint32_t t, uint32_t lo, uint32_t hi)
+{
+    int fresh = 0;
+    for (uint32_t x = t & ~1u; x < t + 4 && x < SMC_CHIP; x += 2) {
+        uint32_t w = x >> 1;
+        if (!(smc_hot[w >> 3] & (1u << (w & 7)))) { smc_hot[w >> 3] |= (uint8_t)(1u << (w & 7)); fresh = 1; }
+    }
+    if (!fresh) return;
+    bm_smc_marks++;
+    if (t + 4 > lo && t < hi) smc_stale_self = 1;
+    /* units already translated with these words inside: retranslate them */
+    struct Node *n;
+    ForeachNode(&LRU, n) {
+        struct M68KTranslationUnit *u = (struct M68KTranslationUnit *)((char *)n - __builtin_offsetof(struct M68KTranslationUnit, mt_LRUNode));
+        if (u->mt_M68kLow < t + 4 && u->mt_M68kHigh > t && !(u->mt_FetchCount & 2)) {
+            u->mt_FetchCount |= 2;                       /* stale: M68K_VerifyUnit drops it */
+            u->mt_Epoch = 0xffffffffu;
+            LRU_InvalidateByM68kAddress(u->mt_M68kAddress);
+        }
+    }
+}
+/* the instruction just translated: does it name an address close to itself? */
+static void smc_scan(uint16_t *in_code, uint16_t *end, uint32_t lo, uint32_t hi)
+{
+    uint32_t a = (uint32_t)(uintptr_t)in_code;
+    if (a >= SMC_CHIP || end <= in_code || end - in_code > 11) return;
+    int nw = (int)(end - in_code);
+    uint32_t op = cache_read_16(ICACHE, a);
+    if ((op & 0xFFFE) == 0x4EB8 || (op & 0xFFFE) == 0x4EF8) return;   /* jsr/jmp abs: a call, not a patch */
+    for (int i = 1; i < nw; i++) {
+        uint32_t w0 = cache_read_16(ICACHE, a + 2u * (uint32_t)i);
+        if (i + 1 < nw) {
+            uint32_t t = (w0 << 16) | cache_read_16(ICACHE, a + 2u * (uint32_t)i + 2u);
+            if (t >= 0x400 && t < SMC_CHIP && t + 0x800 > a && t < a + 0x800) smc_mark(t, lo, hi);
+        }
+        if (a < 0x8000) {
+            uint32_t t = (uint32_t)(int32_t)(int16_t)w0;
+            if (t >= 0x400 && t < 0x8000 && t + 0x800 > a && t < a + 0x800) smc_mark(t, lo, hi);
+        }
+    }
+}
+#endif
 static struct M68KLocalState *local_state;
 
 int32_t _pc_rel = 0;
@@ -497,12 +568,18 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
 
     m68k_low = ctx.tc_M68kCodePtr;
     m68k_high = ctx.tc_M68kCodePtr + 2;
+#ifdef AGA_PISTORM
+    smc_this_unit = 0; smc_stale_self = 0;
+#endif
 
     while (break_loop == FALSE && soft_break == FALSE && insn_count < var_EMU68_M68K_INSN_DEPTH)
     {
         uint16_t insn_consumed;
         uint16_t * const in_code = ctx.tc_M68kCodePtr;
         uint32_t * const out_code = ctx.tc_CodePtr;
+#ifdef AGA_PISTORM
+        if (insn_count && smc_is_hot((uint32_t)(uintptr_t)in_code, 10)) break;
+#endif
 
         if (insn_count && ((uintptr_t)ctx.tc_M68kCodePtr < (uintptr_t)local_state[insn_count-1].mls_M68kPtr))
         {
@@ -650,6 +727,16 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
             disasm_ptr++;
         }
 
+#ifdef AGA_PISTORM
+        {
+            uint16_t *e = (ctx.tc_M68kCodePtr > in_code && ctx.tc_M68kCodePtr - in_code <= 11) ? ctx.tc_M68kCodePtr : in_code + 1;
+            smc_scan(in_code, e, (uint32_t)(uintptr_t)m68k_low, (uint32_t)(uintptr_t)m68k_high);
+            if (smc_is_hot((uint32_t)(uintptr_t)in_code, (uint32_t)((e - in_code) * 2))) {
+                smc_this_unit = 1;
+                if (!break_loop && !soft_break) break;
+            }
+        }
+#endif
         if (in_code > ctx.tc_M68kCodePtr)
         {
             if (last_rev_jump == ctx.tc_M68kCodePtr) {
@@ -917,6 +1004,17 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
 */
 struct M68KTranslationUnit *M68K_VerifyUnit(struct M68KTranslationUnit *unit)
 {
+#ifdef AGA_PISTORM
+    if (unit && (unit->mt_FetchCount & 2)) {
+        REMOVE(&unit->mt_LRUNode);
+        REMOVE(&unit->mt_HashNode);
+        tlsf_free(jit_tlsf, unit);
+        __m68k_state->JIT_UNIT_COUNT--;
+        __m68k_state->JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
+        bm_smc_dropped++;
+        return NULL;
+    }
+#endif
     if (unit)
     {
         uint32_t crc = 0;
@@ -985,6 +1083,9 @@ struct M68KTranslationUnit *M68K_VerifyUnit(struct M68KTranslationUnit *unit)
             /* Update EPOCH of the unit */
             extern uint32_t EPOCH;
             unit->mt_Epoch = EPOCH;
+#ifdef AGA_PISTORM
+            if (unit->mt_FetchCount & 1) unit->mt_Epoch = 0xffffffffu;   /* patched code: check it every time */
+#endif
 
             /* Move the unit to the beginning of LRU list */
             REMOVE(&unit->mt_LRUNode);
@@ -1011,6 +1112,9 @@ struct M68KTranslationUnit *M68K_VerifyUnit(struct M68KTranslationUnit *unit)
 */
 struct M68KTranslationUnit *M68K_VerifyUnitCRC32(struct M68KTranslationUnit *unit)
 {
+#ifdef AGA_PISTORM
+    if (unit && (unit->mt_FetchCount & 2)) return M68K_VerifyUnit(unit);
+#endif
     if (unit)
     {
         uint32_t crc = CalcCRC32((void *)(uintptr_t)unit->mt_M68kLow, (void*)(uintptr_t)unit->mt_M68kHigh);
@@ -1180,6 +1284,15 @@ struct M68KTranslationUnit *M68K_GetTranslationUnit(uint16_t *m68kcodeptr)
     /* Remember settings of JIT for this compiled fragment */
     unit->mt_JIT_CONTROL = __m68k_state->JIT_CONTROL;
     unit->mt_JIT_CONTROL2 = __m68k_state->JIT_CONTROL2;
+#ifdef AGA_PISTORM
+    /* bit 0: holds a patched word - checked on every entry, never in the
+       quick lookup; bit 1: stale - dropped on its next entry */
+    if (smc_this_unit || smc_stale_self) {
+        unit->mt_FetchCount = (smc_this_unit ? 1u : 0u) | (smc_stale_self ? 2u : 0u);
+        unit->mt_Epoch = 0xffffffffu;
+        bm_smc_hot_units++;
+    }
+#endif
 
     ADDHEAD(&LRU, &unit->mt_LRUNode);
     ADDHEAD(&ICache[hash], &unit->mt_HashNode);

@@ -295,6 +295,7 @@ void frf_tinyusb_pad_mount(uint8_t addr,uint8_t idx,
             struct pad_itf *p=&pads[slot];
             p->addr=addr;p->idx=idx;p->report_is_common=4u;
             p->desc_map=parsed;p->report_id=parsed.first_id;
+            frf_hid_gamepad_forget(&p->desc_map);   /* 2W_Amiga: new stick, new centre */
             p->next_submit_ms=tusb_time_millis_api()+500u;
             ++active_pads;
             descriptor_fields=parsed.count;

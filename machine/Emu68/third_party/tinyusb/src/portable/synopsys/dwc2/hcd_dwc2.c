@@ -710,6 +710,18 @@ bool hcd_edpt_open(uint8_t rhport, uint8_t dev_addr, const tusb_desc_endpoint_t*
   hcsplt_bm->xact_pos        = 0;
   hcsplt_bm->split_compl     = 0;
   hcsplt_bm->split_en        = (rh_speed == TUSB_SPEED_HIGH && bus_info.speed != TUSB_SPEED_HIGH) ? 1 : 0;
+#ifdef FRF_USB_TINYUSB
+  // 2W_Amiga: XactPos is only read for isochronous OUT splits, and 0 is MID -
+  // "a middle piece, no beginning" to the hub's TT, which drops it while the
+  // host still sees the start-split go through. A USB sound card behind a hub
+  // took every packet and played nothing. 3 is ALL: the whole packet in one
+  // start-split, as Linux dwc2 sends it (DWC2_HCSPLT_XACTPOS_ALL). Holds up to
+  // 188 bytes: frf_tinyusb_audio.c prefers 44.1 kHz (176-184) for that.
+  if (hcsplt_bm->split_en && desc_ep->bmAttributes.xfer == TUSB_XFER_ISOCHRONOUS &&
+      tu_edpt_dir(desc_ep->bEndpointAddress) == TUSB_DIR_OUT) {
+    hcsplt_bm->xact_pos = 3;
+  }
+#endif
 
   edpt->speed = bus_info.speed;
   edpt->next_pid = HCTSIZ_PID_DATA0;
@@ -1743,6 +1755,19 @@ static bool handle_channel_out_dma(dwc2_regs_t* dwc2, uint8_t ch_id, uint32_t hc
       }
     } else if (hcint & HCINT_ACK) {
       xfer->err_count = 0;
+#ifdef FRF_USB_TINYUSB
+      if (hcsplt.split_en && !hcsplt.split_compl && edpt->hcchar_bm.ep_type == HCCHAR_EPTYPE_ISOCHRONOUS) {
+        // 2W_Amiga: an isochronous OUT split is a start-split alone - USB 2.0
+        // 11.18.6 has no complete-split for it, and Linux dwc2 finishes it on
+        // this ACK ("Don't need complete for isochronous out transfers"). The
+        // complete-split sent here failed every packet of a full-speed USB
+        // sound card behind a high-speed hub: the stream ran, nothing played.
+        is_done = true;
+        xfer->result = XFER_RESULT_SUCCESS;
+        xfer->xferred_bytes += edpt->buflen;
+        channel->hcintmsk &= ~HCINT_ACK;
+      } else
+#endif
       if (hcsplt.split_en && !hcsplt.split_compl) {
         // start split is ACK --> do complete split
         hcsplt.split_compl = 1;

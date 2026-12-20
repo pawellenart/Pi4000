@@ -91,6 +91,13 @@ void bm_osd_hd_choice_text(int i, char *buf, int n);
 int  bm_osd_hd_get(int unit);               /* choice index, -1 = other      */
 void bm_osd_hd_text(int unit, char *buf, int n);
 int  bm_osd_hd_set(int unit, int i);        /* edits the .uae (Save restarts) */
+/* v1.42: CD0 - 0 empty, then the images of amiga/iso; set = in at once */
+int  bm_osd_cd_scan(void);
+int  bm_osd_cd_choices(void);
+void bm_osd_cd_choice_text(int i, char *buf, int n);
+int  bm_osd_cd_get(void);
+void bm_osd_cd_text(char *buf, int n);
+int  bm_osd_cd_set(int i);
 void bm_osd_hd_step(int unit, int dir);
 int  bm_osd_hd_changed(void);
 int  bm_osd_nfloppy(void); void bm_osd_nfloppy_step(int dir); int bm_osd_nfloppy_boot(void);

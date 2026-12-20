@@ -1,0 +1,11 @@
+;BEGIN Pi4000-WiFi
+; the network over the Pi's WLAN (uaenet.device) - from amiga/hdd/tools/wifi
+If EXISTS SYS:AmiTCP/db
+  Assign >NIL: AmiTCP: SYS:AmiTCP
+EndIf
+If EXISTS DEVS:NetInterfaces/uaenet
+  If EXISTS C:AddNetInterface
+    Run >NIL: <NIL: C:AddNetInterface DEVS:NetInterfaces/uaenet
+  EndIf
+EndIf
+;END Pi4000-WiFi

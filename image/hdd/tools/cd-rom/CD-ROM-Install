@@ -1,0 +1,52 @@
+; Pi4000: installs the CD drive CD0 - double-click the icon (IconX).
+; 1. L:ODFileSystem (the 68020 build on a 68020 or better)
+; 2. DEVS:DOSDrivers/CD0 + CD0.info (an old CD0 is kept in S:)
+; 3. Mount CD0: - or, when an old CD0 is mounted already, a restart
+FailAt 21
+Echo "*NPi4000 CD-ROM (CD0)*N"
+If NOT EXISTS DOSDrivers/CD0
+  Echo "Bitte per Doppelklick auf das Symbol starten."
+  Echo "Please start it with a double-click on its icon."
+  Skip ende
+EndIf
+CPU CHECK 68020 >NIL:
+If WARN
+  Copy L/ODFileSystem L:ODFileSystem QUIET
+Else
+  Copy L/ODFileSystem020 L:ODFileSystem QUIET
+EndIf
+If WARN
+  Echo "FEHLER: L:ODFileSystem konnte nicht kopiert werden."
+  Echo "ERROR: could not copy L:ODFileSystem."
+  Skip ende
+EndIf
+Echo "L:ODFileSystem ok"
+If EXISTS DEVS:DOSDrivers/CD0
+  If NOT EXISTS S:CD0.vor-Pi4000
+    Copy DEVS:DOSDrivers/CD0 S:CD0.vor-Pi4000 QUIET
+    If EXISTS DEVS:DOSDrivers/CD0.info
+      Copy DEVS:DOSDrivers/CD0.info S:CD0.vor-Pi4000.info QUIET
+    EndIf
+    Echo "Altes CD0 gesichert / old CD0 kept: S:CD0.vor-Pi4000"
+  EndIf
+EndIf
+Copy DOSDrivers/CD0 DEVS:DOSDrivers/CD0 QUIET
+If WARN
+  Echo "FEHLER: DEVS:DOSDrivers/CD0 konnte nicht geschrieben werden."
+  Echo "ERROR: could not write DEVS:DOSDrivers/CD0."
+  Skip ende
+EndIf
+Copy DOSDrivers/CD0.info DEVS:DOSDrivers/CD0.info QUIET
+Echo "DEVS:DOSDrivers/CD0 ok"
+Mount DEVS:DOSDrivers/CD0 >NIL:
+If WARN
+  Echo "*NFertig. Ein altes CD0 ist noch aktiv: bitte den Amiga neu starten."
+  Echo "Done. An old CD0 is still active: please restart the Amiga."
+Else
+  Echo "*NFertig - CD0 ist da. / Done - CD0 is there."
+EndIf
+Echo "*NDisc einlegen: F11 -> Laufwerke -> CD0"
+Echo "Insert a disc: F11 -> Drives -> CD0"
+Lab ende
+Echo ""
+Ask "Return druecken / press Return"

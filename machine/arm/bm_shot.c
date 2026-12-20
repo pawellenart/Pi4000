@@ -32,12 +32,29 @@ static uint8_t *chunk(uint8_t *o, const char *type, const uint8_t *data, uint32_
     return o + 12 + n;
 }
 
+extern void aga_shot_prepare(void);
+extern int aga_shot_ready(void);
+extern void aga_shot_release(void);
+
 void bm_shot_service(void)                 /* core 2 */
 {
-    if (!__atomic_exchange_n(&shot_req, 0, __ATOMIC_ACQ_REL)) return;
+    /* v1.39: first a frame without the menu and messages (the message of
+       the last screenshot was in the next one), then the picture */
+    static int waiting;
+    if (!waiting) {
+        if (!__atomic_exchange_n(&shot_req, 0, __ATOMIC_ACQ_REL)) return;
+        aga_shot_prepare();
+        waiting = 1;
+        return;
+    }
+    if (!aga_shot_ready()) return;
+    waiting = 0;
+    __atomic_store_n(&shot_req, 0, __ATOMIC_RELEASE);   /* Print held down: one picture */
     uint8_t *rgb = 0;
     int w = 0, h = 0;
-    if (aga_shot_grab(&rgb, &w, &h) || !rgb) { aga_osd_toast(bm_osd_lang_en() ? "Screenshot: no picture" : "Bildschirmfoto: kein Bild", 0); return; }
+    int gr = aga_shot_grab(&rgb, &w, &h);
+    aga_shot_release();
+    if (gr || !rgb) { aga_osd_toast(bm_osd_lang_en() ? "Screenshot: no picture" : "Bildschirmfoto: kein Bild", 0); return; }
     /* filter byte 0 before each line */
     /* zlib stream of stored (uncompressed) deflate blocks: no compressor
        in the kernel, and the card has the room */

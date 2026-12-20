@@ -465,6 +465,35 @@ static inline void spr_draw_copy(uint8_t *line, int x, int end, int sh, uint64_t
         unsigned val = (unsigned)((da >> (63 - i)) & 1) | (unsigned)(((db >> (63 - i)) & 1) << 1);
         if (val) {
             uint8_t v = (uint8_t)(val | flags);
+            /* 2W_Amiga: a whole lores sprite pixel (4 bytes) as one store -
+               gcc made the loop below a memset call, 1.6 M of them in 20
+               frames of the Jim Power title screen */
+            if (nxt - px == 4) { uint32_t v4 = v * 0x01010101u; memcpy(line + px, &v4, 4); px = nxt; }
+            else do line[px] = v; while (++px < nxt);
+        } else
+            px = nxt;
+    }
+}
+
+/* 2W_Amiga: a copy of an attached pair straight into the sprite line, when
+   the even and odd sprite's copies coincide (same start and end): each sprite
+   pixel's four colour bits are computed once and written as a run, the
+   transparent ones leave what is there - the bytes spr_replay_line's buffer
+   path writes for such a pair, without its two buffers, its combining pass
+   over both copy sets and its two clears. Risky Woods builds its background
+   from four attached pairs the copper repositions along every line (36
+   SPRxPOS a line, 176 lines); the buffer path was 40% of its chipset time. */
+static inline void spr_draw_attached(uint8_t *line, int x, int end, int sh, uint64_t ea, uint64_t eb,
+                                     uint64_t oa, uint64_t ob, unsigned flags)
+{
+    for (int px = x < 0 ? 0 : x; px < end; ) {
+        int i = (px - x) >> sh, b = 63 - i;
+        int nxt = x + ((i + 1) << sh);
+        if (nxt > end) nxt = end;
+        unsigned val = (unsigned)((ea >> b) & 1) | (unsigned)(((eb >> b) & 1) << 1)
+                     | (unsigned)(((oa >> b) & 1) << 2) | (unsigned)(((ob >> b) & 1) << 3);
+        if (val) {
+            uint8_t v = (uint8_t)(val | flags);
             do line[px] = v; while (++px < nxt);
         } else
             px = nxt;
@@ -509,6 +538,37 @@ static void spr_replay_line(aga_t *a, int clx)
     a->sprclx_valid = 0;
     for (int pair = 3; pair >= 0; pair--) {
         int att = a->spr[pair * 2 + 1].attach;
+        if (att) {
+            /* 2W_Amiga: the pair's copies coincide and no copy overlaps
+               another: one pass straight into the line (spr_draw_attached) */
+            int ox[AGA_SPR_EVENTS];
+            uint64_t oda[AGA_SPR_EVENTS], odb[AGA_SPR_EVENTS];
+            int nc = spr_line_copies(a, pair * 2, t_after, cx, cda, cdb);
+            int no = spr_line_copies(a, pair * 2 + 1, t_after, ox, oda, odb);
+            int same = nc == no, maxend = -0x40000000, plo = lo, phi = hi;
+            for (int k = 0; same && k < nc; k++) {
+                if (ox[k] != cx[k]) { same = 0; break; }
+                int limit = (k + 1 < nc) ? cx[k + 1] : linelen;
+                if (limit > linelen) limit = linelen;
+                int end = cx[k] + (w << sh);
+                if (end > limit) end = limit;
+                if (end < cx[k]) end = cx[k];
+                ex[k] = end;
+                int xs = cx[k] < 0 ? 0 : cx[k];
+                if (xs < plo) plo = xs;
+                if (end > phi) phi = end;
+                if (end > xs) {
+                    if (xs < maxend) { same = 0; break; }
+                    if (end > maxend) maxend = end;
+                }
+            }
+            if (same) {
+                unsigned flags = 0x30u | (unsigned)(pair << 6);
+                for (int k = 0; k < nc; k++) spr_draw_attached(line, cx[k], ex[k], sh, cda[k], cdb[k], oda[k], odb[k], flags);
+                lo = plo; hi = phi;
+                continue;
+            }
+        }
         for (int which = 1; which >= 0; which--) {
             int n = pair * 2 + which;
             int nc = spr_line_copies(a, n, t_after, cx, cda, cdb);

@@ -8,7 +8,7 @@
 # python3, dtc). Unter Windows: scripts/wsl-build.sh.
 #
 # Verwendung:
-#   scripts/build-kernel.sh              # beide Kernel (Pi 3 und Pi 4)
+#   scripts/build-kernel.sh              # alle drei Kernel (Pi 3, Pi 4, Pi 500)
 #   PI=4 scripts/build-kernel.sh         # nur einer: 3, 4 oder 500
 #                                        # (500: Pi 500, im Aufbau, docs/PI500.md)
 #   DEBUG=1 scripts/build-kernel.sh
@@ -19,9 +19,9 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="$REPO_ROOT/work/build"
 SRC_DIR="$REPO_ROOT/machine"
-# 3 = Pi 3/3+/Zero 2 W, 4 = Pi 4/400/CM4; ohne PI: beide (sonst veraltet einer im Image)
+# 3 = Pi 3/3+/Zero 2 W, 4 = Pi 4/400/CM4, 500 = Pi 500; ohne PI: alle drei (sonst veraltet einer im Image)
 if [[ -z "${PI:-}" ]]; then
-    PI=3 "$0" "$@" && PI=4 "$0" "$@"
+    PI=3 "$0" "$@" && PI=4 "$0" "$@" && PI=500 "$0" "$@"
     exit $?
 fi
 OUT_IMG="$BUILD_DIR/Emu68-pi$PI.img"

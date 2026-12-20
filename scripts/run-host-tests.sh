@@ -32,7 +32,7 @@ for src in tests/*.c; do
     extra=""
     case "$name" in
         test_frf_guest_reset_keys)
-            echo "int bm_kbjoy_layout;" > "$T/stub.c"
+            echo "int bm_kbjoy_layout; volatile int bm_rctrl_ramiga;" > "$T/stub.c"
             extra="machine/Emu68/src/frf_usb/native/frf_native_keyboard.c $T/stub.c" ;;
         test_pi3_v1124_clock) extra=$CORE_NO_AUDIO ;;
         test_pi4_r147_paula_irq) extra=$CORE_NO_CUSTOM ;;      # it includes custom.c itself

@@ -455,6 +455,50 @@ int aga_mbox_property(uint32_t *b, uint32_t bytes) { return mbox_call_on(b, byte
    (hundreds of ms) before the firmware answers */
 int aga_mbox_property_slow(uint32_t *b, uint32_t bytes) { return mbox_call_to(b, bytes, 1, 30); }
 
+/* 2W_Amiga: composite (SDTV) output. With no HDMI screen at power-on the Pi 3
+   / Zero 2 W firmware drives the TV DAC (VEC) instead. On VideoCore IV the VEC
+   and HDMI share pixel valve 2, fed by HVS channel 1 - the channel the AGA
+   plane already goes into - so the picture needs nothing new, only the shape:
+   a 4:3 tube, no EDID to say so. Recognised by what the firmware set up: no
+   EDID and a 720 wide SDTV raster (240/288 progressive, 480/576 interlaced).
+   cmdline.txt aga.composite / aga.nocomposite override it. Asked once, early
+   (bm_cfg_boot, before the picture is up), then remembered. */
+int aga_composite_force;                 /* 1 aga.composite, -1 aga.nocomposite */
+static int composite_state = -1;
+static uint32_t comp_storage[16] __attribute__((aligned(64)));
+int aga_composite(void)
+{
+    if (composite_state >= 0) return composite_state;
+    if (aga_composite_force) {
+        composite_state = aga_composite_force > 0;
+        kprintf("[AGA] composite %s by cmdline\n", composite_state ? "forced on" : "forced off");
+        return composite_state;
+    }
+    if (!AGA_PI3_BUILD) {
+        /* v1.40: the Pi 4 / 400 has no composite in Pi4000 (and HDMI is
+           always forced there) - a screen without EDID at 720x576 is HDMI */
+        composite_state = 0;
+        return 0;
+    }
+    uint32_t *b = comp_storage;
+    int c = 1;
+    b[c++] = 0;
+    b[c++] = LE32(0x40003); b[c++] = LE32(8); b[c++] = 0;   /* physical display size */
+    int pos = c;
+    b[c++] = 0; b[c++] = 0;
+    b[c++] = 0;
+    b[0] = LE32(c << 2);
+    uint32_t w = 0, h = 0;
+    if (mbox_call_on(b, sizeof comp_storage, 1) == 0) { w = LE32(b[pos]); h = LE32(b[pos + 1]); }
+    extern int get_edid_block(uint32_t block, uint8_t *out);
+    static uint8_t ed[128];
+    int edid = get_edid_block(0, ed) == 0 && ed[0] == 0x00 && ed[1] == 0xff;
+    composite_state = !edid && w == 720 && (h == 240 || h == 288 || h == 480 || h == 576);
+    kprintf("[AGA] display %ux%u, EDID %s: %s\n", w, h, edid ? "read" : "none",
+            composite_state ? "composite (TV out)" : "HDMI");
+    return composite_state;
+}
+
 /* Pi4000: everything about the ARM clock in one property call, through the
    same lock as every other mailbox user here. bm_clock_service (core 2) used
    Emu68's own FBReq calls, which neither take this lock nor check whose
@@ -783,6 +827,12 @@ int aga_video_init_at(uint8_t *fbmem_va, uintptr_t fbmem_phys)
             kprintf("[AGA] HVS: screen %ux%u cm, signal %ux%u%s\n", pw, ph, disp_w, disp_h,
                     phys_w ? " - correcting the aspect" : "");
         }
+        if (aga_composite()) {
+            /* 2W_Amiga: a TV - 4:3 glass whatever the raster (720 x 288 has
+               pixels twice as tall as wide, 720 x 576 near square) */
+            phys_w = 4; phys_h = 3;
+            kprintf("[AGA] HVS: composite %ux%u, 4:3 tube\n", disp_w, disp_h);
+        }
     }
 
     fit();
@@ -857,8 +907,15 @@ static void set_source(void);
    that 16:9 signal onto its panel. With the real shape known the picture is
    drawn wider in signal pixels and comes out 4:3 on the glass again. 0 =
    unknown or square pixels: nothing changes. (phys_w/phys_h: above) */
+static int faithful;
+static int faithful_rect(void);
 static void fit(void)
 {
+    if (faithful && faithful_rect()) {     /* 2W_Amiga: crop and plane both set there */
+        scale_x = (0x10000u * crop_w) / dst_w;
+        set_source();
+        return;
+    }
     uint32_t aw = disp_w - disp_w * (uint32_t)border_x / 100, ah = disp_h - disp_h * (uint32_t)border_y / 100;
     if (scale_mode == 2) {
         dst_w = aw;
@@ -920,6 +977,49 @@ static const uint16_t zoom_rect[3][4] = { { 0, 0, 800, 286 }, { 74, 10, 720, 272
    frames NTSC the same way. */
 static const uint16_t zoom_rect_ntsc[3][4] = { { 0, 0, 800, 237 }, { 74, 10, 720, 227 }, { 114, 18, 640, 200 } };
 static int zoom_mode, pos_x, pos_y;
+/* 2W_Amiga, composite only: the real Amiga's geometry on the TV. Every
+   Amiga line one TV line; the Amiga's own pixel clock against the VEC's
+   13.5 MHz (PAL hires 70.48 ns = 0.9515 TV pixels, NTSC 69.84 ns = 0.9429);
+   the standard screen's centre (frame column 434) on the TV's centre; frame
+   row 0 (VPOS 26) on its own TV line - the first visible line being 23 PAL
+   / 21 NTSC. As much of the frame as reaches the TV is shown, never cut to
+   640 x 256: the set's own overscan hides what a real one's would. Set by
+   default on a CRT (osd_disp_apply_once), left by any Size from the menu.
+   (faithful itself is declared above fit.) */
+static int faithful_rect(void)
+{
+    uint32_t tvl = frame_ntsc ? 240u : 288u, k = disp_h / tvl;
+    if (!disp_w || !k || k * tvl != disp_h) return 0;          /* not a TV raster */
+    uint32_t ratio = frame_ntsc ? 9429u : 9515u;                /* TV pixels per hires pixel, x 10000 */
+    uint32_t half = disp_w * 10000u / (2u * ratio);             /* hires pixels from centre to edge */
+    uint32_t left = half < 434u ? half : 434u, right = half < 366u ? half : 366u;
+    crop_x = (434u - left) & ~1u;
+    crop_w = ((434u + right) - crop_x) & ~7u;
+    uint32_t rows = frame_ntsc ? 237u : AGA_OUT_H;
+    uint32_t yoff = (26u - (frame_ntsc ? 21u : 23u)) * k;      /* frame row 0 below the first TV line */
+    uint32_t fit_rows = (disp_h - yoff) / k;
+    crop_y = 0;
+    crop_h = fit_rows < rows ? fit_rows : rows;
+    dst_w = (crop_w * ratio + 5000u) / 10000u;
+    if (dst_w > disp_w) dst_w = disp_w;
+    dst_h = crop_h * k;
+    uint32_t c = ((434u - crop_x) * ratio + 5000u) / 10000u;   /* TV pixels left of the centre */
+    dst_x = disp_w / 2u > c ? disp_w / 2u - c : 0u;
+    /* Measured on the user's BLUESKY set (2026-12-19, two rounds: +6 then
+       4-5 more): centred, the picture sat ~11 TV pixels left of where a real
+       one sits - the Amiga's standard screen is not centred in the line.
+       ~0.8 us later; the frame's right end that then passes the line's end
+       is dropped. */
+    dst_x += 11u * disp_w / 720u;
+    if (dst_x + dst_w > disp_w) {
+        uint32_t over = dst_x + dst_w - disp_w;                 /* TV pixels */
+        uint32_t cut = (over * 10000u + ratio - 1u) / ratio;    /* hires pixels, rounded up */
+        crop_w = (crop_w - cut) & ~7u;
+        dst_w = (crop_w * ratio + 5000u) / 10000u;
+    }
+    dst_y = yoff;
+    return 1;
+}
 /* 3, Custom (1.114): the four edges the user cut off the frame, PAL's and
    NTSC's (aga_crop.h) - $58C0 / $5870 from agaboot's RTG Image. Position
    does not move it: the edges are where it lives. The crop screen (below)
@@ -953,6 +1053,8 @@ static void apply_crop(void)
         crop_auto_span(autow.x0, autow.x1, &cx, &cw);
         crop_x = (uint32_t)cx; crop_w = (uint32_t)cw;
         crop_y = (uint32_t)y0; crop_h = (uint32_t)(y1 - y0 + 1);
+    } else if (faithful && disp_w && faithful_rect()) {
+        /* 2W_Amiga: crop_* set there, with the plane */
     } else {
         int sz = zoom_mode > 2 ? 1 : zoom_mode, px = zoom_mode > 2 ? 0 : pos_x, py = zoom_mode > 2 ? 0 : pos_y;
         const uint16_t *z = (frame_ntsc ? zoom_rect_ntsc : zoom_rect)[sz];
@@ -1058,6 +1160,7 @@ void aga_video_set_zoom(int mode)
 {
     if (mode < 0 || mode > 4) mode = 0;
     zoom_mode = mode;
+    faithful = 0;                       /* 2W_Amiga: a Size chosen leaves the real geometry */
     apply_crop();
 }
 
@@ -2050,7 +2153,7 @@ enum { OI_SCAN, OI_SHAPE, OI_MASK, OI_LOOK, OI_SIZE, OI_SCALE, OI_BRIGHT, OI_GAM
        OI_MODEL, OI_KICK, OI_CPU, OI_CHIPSET, OI_VIDEO, OI_CHIPRAM, OI_FASTRAM, OI_LANG, OI_PAUSE,
        OI_AUDIO_OUT, OI_KBJOY,
        OI_NFLOPPY, OI_DH0, OI_DH1, OI_DH2, OI_DH3, OI_HDINFO, OI_KBINFO, OI_KBTIME, OI_PICLOCK, OI_FLTURBO, OI_HDMIMODE,
-       OI_PAD_INFO, OI_PAD_PORT, OI_PAD_FIRE, OI_PAD_FIRE2, OI_PAD_UP, OI_PAD_AUTO, OI_PAD_RATE, OI_KB_AUTO, OI_PAD_HELD, OI_PI_TEMP, OI_STEREO, OI_MOUSE_SPEED, OI_AFILTER, OI_HDFNEW, OI_PI_MHZ, OI_AUDCH, OI_EMURAM, OI_CPUSPEED,
+       OI_PAD_INFO, OI_PAD_PORT, OI_PAD_FIRE, OI_PAD_FIRE2, OI_PAD_UP, OI_PAD_AUTO, OI_PAD_RATE, OI_KB_AUTO, OI_PAD_HELD, OI_PI_TEMP, OI_STEREO, OI_MOUSE_SPEED, OI_AFILTER, OI_HDFNEW, OI_PI_MHZ, OI_AUDCH, OI_EMURAM, OI_CPUSPEED, OI_CD0, OI_RCTRL,
        OI_BT_STATE, OI_BT_SCAN, OI_BT_DEV0, OI_BT_DEV1, OI_BT_DEV2, OI_BT_DEV3, OI_BT_PAIRED,
        OI_WLAN_ON, OI_WLAN_NET, OI_WLAN_STATE, OI_WLAN_ADDR, OI_WLAN_SMB, OI_WLAN_SMBPW,
        OI_ACT_SAVE, OI_ACT_DEFAULT, OI_ACT_RESTART, OI_ACT_OFF, OI_HELP,
@@ -2064,7 +2167,7 @@ static const char *const osd_label[OI_N] = {
     "Amiga model", "Kickstart", "CPU", "Chipset", "Video standard", "Chip RAM", "Fast RAM", "Language", "Pause Amiga",
     "Sound output", "Keyboard joystick",
     "Floppy drives", "DH0", "DH1", "DH2", "DH3", "Driver", "Keyboard info", "Times (ms)", "Pi clock", "Floppy turbo", "HDMI output",
-    "Controller", "Amiga port", "Fire", "Fire 2", "Jump", "Autofire", "Autofire rate", "Keyboard autofire", "Buttons held", "Temperature", "Stereo", "Mouse speed", "Audio filter", "New hard disk", "Clock (measured)", "Sound channels", "Emu68 RAM", "CPU speed",
+    "Controller", "Amiga port", "Fire", "Fire 2", "Jump", "Autofire", "Autofire rate", "Keyboard autofire", "Buttons held", "Temperature", "Stereo", "Mouse speed", "Audio filter", "New hard disk", "Clock (measured)", "Sound channels", "Emu68 RAM", "CPU speed", "CD0", "Right Ctrl",
     "Bluetooth", "Search controllers", "Found 1", "Found 2", "Found 3", "Found 4", "Paired",
     "WLAN", "Network", "Status", "File page", "Share", "Share password",
     "Save", "Defaults", "Restart", "Power off", "Help",
@@ -2079,7 +2182,7 @@ static const char *const osd_label_de[OI_N] = {
     "Amiga-Modell", "Kickstart", "CPU", "Chipsatz", "Videonorm", "Chip-RAM", "Fast-RAM", "Sprache", "Amiga anhalten",
     "Ton-Ausgang", "Tastatur-Joystick",
     "Diskettenlaufwerke", "DH0", "DH1", "DH2", "DH3", "Treiber", "Tastatur-Info", "Zeiten (ms)", "Pi-Takt", "Disketten-Turbo", "HDMI-Ausgabe",
-    "Controller", "Amiga-Port", "Feuer", "Feuer 2", "Springen", "Dauerfeuer", "Dauerfeuer-Rate", "Tastatur-Dauerfeuer", "Gedrueckt", "Temperatur", "Stereo", "Maus-Tempo", "Audiofilter", "Neue Festplatte", "Takt (gemessen)", "Tonkanaele", "Emu68-RAM", "CPU-Tempo",
+    "Controller", "Amiga-Port", "Feuer", "Feuer 2", "Springen", "Dauerfeuer", "Dauerfeuer-Rate", "Tastatur-Dauerfeuer", "Gedrueckt", "Temperatur", "Stereo", "Maus-Tempo", "Audiofilter", "Neue Festplatte", "Takt (gemessen)", "Tonkanaele", "Emu68-RAM", "CPU-Tempo", "CD0", "Rechte Strg",
     "Bluetooth", "Controller suchen", "Gefunden 1", "Gefunden 2", "Gefunden 3", "Gefunden 4", "Gekoppelt",
     "WLAN", "Netzwerk", "Status", "Dateiseite", "Freigabe", "Freigabe-Passwort",
     "Speichern", "Standard", "Neustart", "Ausschalten", "Hilfe",
@@ -2091,7 +2194,7 @@ static const char *const osd_label_de[OI_N] = {
 static const uint8_t osd_list_top[] = { OI_CAT_SYSTEM, OI_CAT_MEM, OI_CAT_DISPLAY,
                                         OI_CAT_DRIVES, OI_CAT_PAD, OI_CAT_BT, OI_CAT_WLAN, OI_CAT_SOUND, OI_CAT_MENU, OI_ACT_SAVE, OI_ACT_DEFAULT, OI_ACT_RESTART, OI_ACT_OFF, OI_CLOSE, OI_HELP };
 static const uint8_t osd_list_system[] = { OI_KICK, OI_CPU, OI_CPUSPEED, OI_PICLOCK, OI_PI_MHZ, OI_PI_TEMP, OI_CHIPSET, OI_VIDEO,
-                                           OI_AMIGA_RESET };
+                                           OI_RCTRL, OI_AMIGA_RESET };
 /* like BMCA's "Controller": what each pad button does, autofire, keys */
 static const uint8_t osd_list_pad[] = { OI_PAD_INFO, OI_PAD_PORT, OI_PAD_FIRE, OI_PAD_FIRE2, OI_PAD_UP,
                                         OI_PAD_AUTO, OI_PAD_RATE, OI_KBJOY, OI_KB_AUTO, OI_MOUSE_SPEED, OI_PAD_HELD };
@@ -2137,8 +2240,9 @@ static const uint8_t *osd_bt_rows(int *n)
 static int osd_bt_forget;           /* Gekoppelt: second Enter forgets them all */
 static int osd_hd_scanned;          /* amiga/hdf + amiga/hdd read once per menu opening */
 /* like BMCA: how many floppy drives, and DH0-DH3 (an image, a folder or off) */
-static const uint8_t osd_list_drives[] = { OI_NFLOPPY, OI_FLTURBO, OI_DH0, OI_DH1, OI_DH2, OI_DH3, OI_HDINFO, OI_HDFNEW };
-static int osd_pick = -1, osd_pick_row;   /* DHn: the choice list is open (n), its row */
+static const uint8_t osd_list_drives[] = { OI_NFLOPPY, OI_FLTURBO, OI_DH0, OI_DH1, OI_DH2, OI_DH3, OI_CD0, OI_HDINFO, OI_HDFNEW };
+static int osd_pick = -1, osd_pick_row;   /* DHn: the choice list is open (n), its row; 4 = CD0 */
+#define PICK_CD 4
 #define OSD_LIST(a) a, (int)sizeof(a)
 static const uint8_t *osd_list = osd_list_top;
 static int osd_list_n = (int)sizeof osd_list_top;
@@ -2512,7 +2616,7 @@ static void osd_value_text(int item, char *buf)
         return;
     case OI_SHAPE:   s = shape_names[v >= 0 && v < 6 ? v : 0]; break;
     case OI_LOOK:    s = look_names[v >= 0 && v < 3 ? v : 1]; break;
-    case OI_SIZE:    s = size_names[v >= 0 && v < 5 ? v : 0]; break;
+    case OI_SIZE:    s = faithful ? "Real TV" : size_names[v >= 0 && v < 5 ? v : 0]; break;
     case OI_SCALE:   s = scale_names[v & 7]; break;
     case OI_SOFT_H: case OI_SOFT_V: {char *p=osd_num(buf,v);p[0]='%';p[1]=0;} return;
     case OI_BRIGHT:  { char *p = osd_num(buf, bright_pct[v >= 0 && v < 5 ? v : 0]); p[0] = '%'; p[1] = 0; } return;
@@ -2696,6 +2800,7 @@ static void osd_value_text(int item, char *buf)
         }
         if (st == 2) { while (*nm && p < buf + 20) *p++ = *nm++; t = osd_en() ? " made" : " angelegt"; while (*t) *p++ = *t++; *p = 0; return; }
         if (st < 0) { t = osd_en() ? "error " : "Fehler "; while (*t) *p++ = *t++; osd_num(p, -st); return; }
+        if (!mb) { t = osd_en() ? "Folder  Enter" : "Ordner  Enter"; while (*t) *p++ = *t++; *p = 0; return; }   /* v1.39 */
         p = osd_num(p, mb >= 1000 ? mb / 1000 : mb);
         t = mb >= 1000 ? " GB  Enter" : " MB  Enter";
         while (*t) *p++ = *t++;
@@ -2766,6 +2871,7 @@ static void osd_value_text(int item, char *buf)
         s = (osd_en() ? en : de)[bm_pad_rate % 3];
         break;
     }
+    case OI_RCTRL: { extern volatile int bm_rctrl_ramiga; s = bm_rctrl_ramiga ? (osd_en() ? "Right Amiga" : "Rechte Amiga") : (osd_en() ? "Ctrl" : "Strg"); break; }
     case OI_KB_AUTO: { extern volatile int bm_kb_auto; s = bm_kb_auto ? (osd_en() ? "On" : "An") : (osd_en() ? "Off" : "Aus"); break; }
     case OI_PAD_HELD: {          /* the first pad's buttons, to see their numbers */
         extern volatile uint32_t bm_pad_raw;
@@ -2836,6 +2942,9 @@ static void osd_value_text(int item, char *buf)
     }
     case OI_DH0: case OI_DH1: case OI_DH2: case OI_DH3:
         bm_osd_hd_text(item - OI_DH0, buf, 27);
+        return;
+    case OI_CD0:
+        bm_osd_cd_text(buf, 27);
         return;
     case OI_KBINFO: {
         /* where key presses get lost: USB reports, key changes from them,
@@ -2958,6 +3067,13 @@ static void osd_change(int item, int dir)
     }
     case OI_NFLOPPY:   bm_osd_nfloppy_step(dir); return;
     case OI_DH0: case OI_DH1: case OI_DH2: case OI_DH3: bm_osd_hd_step(item - OI_DH0, dir); return;
+    case OI_CD0: {                             /* left/right open the list too: discs are not stepped through */
+        extern int bm_osd_cd_get(void);
+        int c = bm_osd_cd_get();
+        osd_pick = PICK_CD;
+        osd_pick_row = c > 0 ? c : 0;
+        return;
+    }
     case OI_HDINFO: case OI_KBINFO: case OI_KBTIME: return;
     case OI_KBJOY:     bm_osd_kbjoy_set((bm_osd_kbjoy() + 4 + dir) % 4); return;
     case OI_PICLOCK: bm_osd_clock_set(bm_osd_clock_pct() + 10 * dir); return;
@@ -3002,6 +3118,7 @@ static void osd_change(int item, int dir)
     }
     case OI_PAD_RATE: { extern volatile int bm_pad_rate; bm_pad_rate = (bm_pad_rate + 3 + dir) % 3; return; }
     case OI_KB_AUTO: { extern volatile int bm_kb_auto; bm_kb_auto = !bm_kb_auto; return; }
+    case OI_RCTRL:   { extern volatile int bm_rctrl_ramiga; bm_rctrl_ramiga = !bm_rctrl_ramiga; return; }
     case OI_PAUSE:
         bm_osd_pause_set(!bm_osd_pause());
         /* Pi4000: no pause by the menu any more (Shift+F11) */
@@ -3093,6 +3210,12 @@ static void osd_show(int level, int cat, int row)
 /* ---- toast: a short message over the Amiga picture (BMCA's OsdToast) ---- */
 static char toast_text[40];
 static uint64_t toast_until;
+/* v1.39: while a screenshot waits for its picture, nothing of Pi4000's own
+   (menu, message, HUD) is painted into the Amiga's frames - on a Pi 4 they
+   are painted into them, and the message of the last screenshot ended up in
+   the next one. osd_render_n counts the frames painted. */
+static volatile int osd_shot_hold;
+static volatile uint32_t osd_render_n;
 static void toast(const char *a, const char *b)
 {
     int n = 0;
@@ -3227,8 +3350,29 @@ static void osd_disp_apply_once(void)
     if (ok[BMD_SHAPE])   aga_video_set_scan_shape(v[BMD_SHAPE]);
     if (ok[BMD_MASK])    aga_video_set_mask(v[BMD_MASK]);
     if (ok[BMD_LOOK])    aga_video_set_look(v[BMD_LOOK]);
-    if (ok[BMD_SIZE])    aga_video_set_zoom(v[BMD_SIZE]);
-    if (ok[BMD_SCALE])   aga_video_set_scale(v[BMD_SCALE]);
+    if (aga_composite()) {
+        /* 2W_Amiga: on a CRT the real Amiga's geometry (faithful_rect):
+           its pixel clock, one Amiga line one TV line, the whole frame the
+           TV reaches. Only a saved Size Custom (the edges trimmed for one's
+           own set) replaces it at the start - any Size picked in F11 leaves
+           it until the next start. Saved Full/720/640 values came from the
+           HDMI side or from an older build and are not taken. */
+        if (ok[BMD_SIZE] && v[BMD_SIZE] == 3) {
+            aga_video_set_zoom(3);
+            aga_video_set_scale(ok[BMD_SCALE] ? v[BMD_SCALE] : 1);
+        } else {
+            aga_video_set_zoom(0);
+            aga_video_set_scale(1);
+            faithful = 1;
+            apply_crop();
+        }
+        kprintf("[AGA] composite: %s, frame %u,%u %ux%u -> plane %ux%u at %u,%u of %ux%u\n",
+                faithful ? "real Amiga geometry" : "Size Custom", crop_x, crop_y, crop_w, crop_h,
+                dst_w, dst_h, dst_x, dst_y, disp_w, disp_h);
+    } else {
+        if (ok[BMD_SIZE])  aga_video_set_zoom(v[BMD_SIZE]);
+        if (ok[BMD_SCALE]) aga_video_set_scale(v[BMD_SCALE]);
+    }
     if (ok[BMD_BRIGHT])  aga_brightness(v[BMD_BRIGHT]);
     if (ok[BMD_GAMMA])   aga_gamma(v[BMD_GAMMA]);
     if (ok[BMD_FLICKER]) aga_flickerfix(v[BMD_FLICKER]);
@@ -3270,6 +3414,11 @@ static void osd_back(void)
     } else osd_set_open(0);
 }
 
+static int  pick_n(void)   { return osd_pick == PICK_CD ? bm_osd_cd_choices() : bm_osd_hd_choices(); }
+static int  pick_get(void) { return osd_pick == PICK_CD ? bm_osd_cd_get() : bm_osd_hd_get(osd_pick); }
+static void pick_text(int i, char *b, int n) { if (osd_pick == PICK_CD) bm_osd_cd_choice_text(i, b, n); else bm_osd_hd_choice_text(i, b, n); }
+static void pick_take(int i) { if (osd_pick == PICK_CD) bm_osd_cd_set(i); else bm_osd_hd_set(osd_pick, i); }
+
 static void osd_enter(void)
 {
     if (osd_direct == 3) { welcome_do(); return; }
@@ -3278,14 +3427,14 @@ static void osd_enter(void)
     if (osd_direct == 7) { wlan_connect(); return; }
     if (osd_direct == 1) { flp_enter(); return; }
     if (osd_pick >= 0) {                           /* take it, stay in the menu */
-        bm_osd_hd_set(osd_pick, osd_pick_row);
+        pick_take(osd_pick_row);
         osd_pick = -1;
         return;
     }
     int it = osd_item();
-    if (osd_level && it >= OI_DH0 && it <= OI_DH3) {   /* open the choice list */
-        osd_pick = it - OI_DH0;
-        int c = bm_osd_hd_get(osd_pick);
+    if (osd_level && ((it >= OI_DH0 && it <= OI_DH3) || it == OI_CD0)) {   /* open the choice list */
+        osd_pick = it == OI_CD0 ? PICK_CD : it - OI_DH0;
+        int c = pick_get();
         osd_pick_row = c > 0 ? c : 0;
         return;
     }
@@ -3323,7 +3472,7 @@ static void osd_move(int d)
     if (osd_direct == 3 || osd_direct == 4 || osd_direct == 7) return;
     if (osd_direct == 6) { int n = bm_wlan_count() + 1; wl_row = (wl_row + n + d) % n; return; }
     if (osd_pick >= 0) {
-        int n = bm_osd_hd_choices();
+        int n = pick_n();
         osd_pick_row = (osd_pick_row + n + d) % n;
         return;
     }
@@ -3951,10 +4100,14 @@ static void pick_draw(const struct osd_fb *f)
 {
     const uint32_t back = 0xFF0055AAu, white = 0xFFFFFFFFu, dim = 0xFFB0C8E8u,
                    orange = 0xFFFF8800u, blue = 0xFF0055AAu;
-    int n = bm_osd_hd_choices(), cur = bm_osd_hd_get(osd_pick);
+    int n = pick_n(), cur = pick_get();
     int visible = n < 12 ? n : 12;
     int first = osd_pick_row >= visible ? osd_pick_row - visible + 1 : 0;
-    int w = 34 * OSD_CW + 16, h = (visible + 4) * OSD_CH + 14;
+    /* v1.43: wider (48 characters), and a long name is shortened in the
+       middle ("ProTracker-Simp...RTG.hdf") instead of running out of the
+       window over the menu behind it */
+    int w = 48 * OSD_CW + 16, h = (visible + 4) * OSD_CH + 14;
+    if (w > f->w - 16) w = f->w - 16;
     int x = f->x0 + (f->w - w) / 2, y = f->y0 + (f->h - h) / 2;
     if (x < f->x0) x = f->x0;
     if (y < f->y0) y = f->y0;
@@ -3963,6 +4116,7 @@ static void pick_draw(const struct osd_fb *f)
     osd_fill(f, x, y, w, h, back);
     char t[40] = "DH0";
     t[2] = (char)('0' + osd_pick);
+    if (osd_pick == PICK_CD) { t[0] = 'C'; t[1] = 'D'; t[2] = '0'; }
     const char *a = en ? " - choose" : " - auswaehlen";
     int k = 3;
     while (*a && k < 38) t[k++] = *a++;
@@ -3971,8 +4125,20 @@ static void pick_draw(const struct osd_fb *f)
     osd_fill(f, x + 8, y + OSD_CH + 4, w - 16, 1, orange);
     for (int j = 0; j < visible; j++) {
         int i = first + j, ly = y + 4 + (j + 2) * OSD_CH;
-        char v[40];
-        bm_osd_hd_choice_text(i, v + 2, 36);
+        char v[136], full[128];
+        pick_text(i, full, sizeof full);
+        int room = (w - 20) / OSD_CW - 4;                   /* "* " in front, the scroll mark behind */
+        if (room < 8) room = 8;
+        if (room > (int)sizeof v - 3) room = (int)sizeof v - 3;
+        int l = osd_len(full), m = 2;
+        if (l <= room) { for (int q = 0; q < l; q++) v[m++] = full[q]; }
+        else {
+            int tail = full[0] == '[' ? 4 : 8, head = room - 3 - tail;   /* the end stays: ".hdf", "]" */
+            for (int q = 0; q < head; q++) v[m++] = full[q];
+            v[m++] = '.'; v[m++] = '.'; v[m++] = '.';
+            for (int q = l - tail; q < l; q++) v[m++] = full[q];
+        }
+        v[m] = 0;
         v[0] = i == cur ? '*' : ' ';
         v[1] = ' ';
         int sel = i == osd_pick_row;
@@ -4073,6 +4239,7 @@ static void welcome_draw(const struct osd_fb *f)
             "  F12, Strg+Tab              Disketten (1-4 = DF0-DF3)",
             "  Strg+Amiga+Amiga           Amiga-Reset",
             "  Strg+li.Alt+F11            Amiga-Reset",
+            "  F11>System>Rechte Strg     auch rechte Amiga-Taste",
             "  Strg+li.Shift+F11          Pi neu starten",
             "  Strg+li.Shift+Ruecktaste   Pi neu starten",
             "  Fn+F10 (Pi 400), Strg+F10  Pi ausschalten",
@@ -4090,6 +4257,7 @@ static void welcome_draw(const struct osd_fb *f)
             "  F12, Ctrl+Tab              floppies (1-4 = DF0-DF3)",
             "  Ctrl+Amiga+Amiga           Amiga reset",
             "  Ctrl+l.Alt+F11             Amiga reset",
+            "  F11>System>Right Ctrl      can be right Amiga",
             "  Ctrl+l.Shift+F11           restart the Pi",
             "  Ctrl+l.Shift+Backspace     restart the Pi",
             "  Fn+F10 (Pi 400), Ctrl+F10  switch the Pi off",
@@ -4158,6 +4326,7 @@ static void welcome_draw(const struct osd_fb *f)
         "  amiga/hdd     Ordner, die der Amiga als",
         "                Festplatte sieht",
         "  amiga/adf     Disketten-Images (.adf)",
+        "  amiga/iso     CD-Abbilder (.iso .cue .bin)",
         "",
         "Ohne eigenes ROM startet das freie AROS-ROM.",
         "RTG mit Picasso96 funktioniert nicht mit AROS,",
@@ -4175,6 +4344,7 @@ static void welcome_draw(const struct osd_fb *f)
         "  amiga/hdd     folders the Amiga sees as",
         "                hard disks",
         "  amiga/adf     floppy images (.adf)",
+        "  amiga/iso     CD images (.iso .cue .bin)",
         "",
         "Without your own ROM the free AROS ROM starts.",
         "RTG with Picasso96 does not work with AROS,",
@@ -4559,15 +4729,17 @@ int aga_video_osd_mask(int *x0, int *y0, int *x1, int *y1)
 {
     *x0 = osd_mask_x0; *y0 = osd_mask_y0; *x1 = osd_mask_x1; *y1 = osd_mask_y1;
     /* the menu closed (or it has its own plane): the chipset draws there again */
-    if (!(osd_open || toast_on()) || osd_plane_ok()) osd_mask_on = 0;
+    if (!(osd_open || toast_on()) || osd_plane_ok() || osd_shot_hold) osd_mask_on = 0;
     return osd_mask_on;
 }
 
 /* aga_video_present, core 3: HUD - and on a Pi 4 the menu too - into this frame */
 static void osd_render(uint32_t *dst, int woven)
 {
+    osd_render_n++;
     if (hud_on) hud_sample();
     else hud_fps_from = 0;
+    if (osd_shot_hold) return;                    /* v1.39: a screenshot is waiting for a clean frame */
     int menu = !osd_plane_ok() && (osd_open || toast_on());
     if (!hud_on && !menu && !diag_on) return;
     struct osd_fb f = { 0 };
@@ -5316,6 +5488,27 @@ static void rtg_build(uint32_t block, uint32_t phys, uint32_t w, uint32_t h, uin
    is; AGA: the shown part of the last frame, each line twice (a woven
    interlaced frame already has both fields). */
 void aga_osd_toast(const char *a, const char *b) { toast(a, b); }
+/* v1.39, core 2: a screenshot asks for a frame without menu and messages.
+   prepare: from now on nothing is painted in; ready: 1 once three frames
+   have gone by like that (an interlaced frame needs both fields, and the
+   chipset first takes the menu's rectangle back), or after 0.3 s when the
+   Amiga shows no pictures; release: as before. */
+static uint32_t shot_n0;
+static uint64_t shot_t0;
+void aga_shot_prepare(void)
+{
+    shot_n0 = osd_render_n;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(shot_t0));
+    __atomic_store_n(&osd_shot_hold, 1, __ATOMIC_RELEASE);
+}
+int aga_shot_ready(void)
+{
+    uint64_t t, f;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+    return osd_render_n - shot_n0 >= 3u || t - shot_t0 > f * 3u / 10u;
+}
+void aga_shot_release(void) { __atomic_store_n(&osd_shot_hold, 0, __ATOMIC_RELEASE); }
 int aga_shot_grab(uint8_t **out, int *ow, int *oh)
 {
     extern void *tlsf;

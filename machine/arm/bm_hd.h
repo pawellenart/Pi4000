@@ -45,7 +45,11 @@ enum { BMHD_READ = 1, BMHD_WRITE = 2,
        BMHD_FS_SETSIZE = 11, /* lba = key, arg = new size -> result 0                        */
        BMHD_FS_DELETE = 12,  /* lba = parent key, data = name -> result 0                    */
        BMHD_FS_RENAME = 13,  /* lba = key 1, arg = key 2, data = name1 \0 name2 -> result 0 */
-       BMHD_FS_INFO = 14 };  /* -> data: uint32 blocks in all, free (512 bytes each)        */
+       BMHD_FS_INFO = 14,    /* -> data: uint32 blocks in all, free (512 bytes each)        */
+       /* v1.42: the CD drive (unit BMHD_CD_UNIT) */
+       BMHD_CD_READ = 15 };  /* lba = 2048-byte sector, count sectors -> data, result n,
+                                -1 no disc, -2 outside the disc, -3 not a data track,
+                                -4 card error                                               */
 
 #define BMHD_UF_FOLDER 1u    /* bmhd_unit.flags: a folder, not an image */
 
@@ -94,6 +98,47 @@ struct bmhd_cursor {
     uint8_t  img[BMHD_CUR_MAX * BMHD_CUR_MAX];
 };
 
+/* v1.42: a CD-ROM drive, unit 4 of bmhd.device (DH0-DH3 are 0-3). The disc
+   is an image in amiga/iso (.iso, .bin, .cue), changed from the F11 menu at
+   any time, as on a real drive. The Amiga talks to it with SCSI commands
+   (HD_SCSICMD) or plain reads of 2048-byte sectors; a CD file system
+   (OS 3.9's CDFileSystem, AmiCDFS ...) mounts it as CD0. Kernel writes,
+   68k reads: present is 0 while the rest changes, then changes is counted
+   up and present set. */
+#define BMHD_CD_UNIT   4u
+#define BMHD_CD_MAXSEC (BMHD_CHUNK / 2048u)   /* sectors in one BMHD_CD_READ */
+#define BMHD_CD_TRACKS 99u
+struct bmhd_cd {
+    uint32_t present;                    /* 1 = a disc is in                         */
+    uint32_t blocks;                     /* 2048-byte sectors: the lead-out's address */
+    uint32_t changes;                    /* +1 at every insert and eject             */
+    uint32_t ntracks;                    /* 1 .. 99                                  */
+    uint32_t start[BMHD_CD_TRACKS + 1];  /* track n+1 begins at start[n]; [ntracks] = blocks */
+    uint8_t  ctl[BMHD_CD_TRACKS + 1];    /* its control nibble: 4 data, 0 audio      */
+    char     name[64];                   /* the file, for the log                   */
+};
+
+/* v1.43: a network card for the Amiga, as WinUAE's uaenet.device (SANA-II,
+   Ethernet). bm_anet.c on the kernel side is a small router: the Amiga's
+   own network 10.0.2.0/24 (the Amiga 10.0.2.15 by DHCP, gateway 10.0.2.2,
+   DNS 10.0.2.3 - as WinUAE's slirp), to the world through the Pi's WLAN.
+   Two rings of whole Ethernet frames: rx kernel -> 68k, tx 68k -> kernel.
+   A ring's writer fills slot [head % N], then counts head up; its reader
+   takes [tail % N], then counts tail up. */
+#define BMHD_NET_MAGIC 0x4E455431u     /* "NET1" */
+#define BMHD_NET_RX    32u
+#define BMHD_NET_TX    16u
+#define BMHD_NET_FRAME 1536u
+struct bmhd_netslot { uint32_t len; uint8_t d[BMHD_NET_FRAME]; };
+struct bmhd_net {
+    uint32_t magic, link;                /* link: 1 = the WLAN has an address */
+    uint32_t rx_head, rx_tail, tx_head, tx_tail;
+    uint32_t rx_drop, tx_drop;
+    uint8_t  mac[8];                     /* the Amiga's Ethernet address */
+    uint32_t pad[2];
+    struct bmhd_netslot rx[BMHD_NET_RX], tx[BMHD_NET_TX];
+};
+
 struct bmhd_shared {
     uint32_t magic, version, units, bufbytes;        /* 0x00 */
     uint32_t state, seq, cmd, unit;                  /* 0x10 */
@@ -105,6 +150,8 @@ struct bmhd_shared {
     uint8_t  data[BMHD_BUF];                         /* 0x200 */
     uint32_t clut[256];                              /* RTG 8 bit: 0x00RRGGBB (68k SetColorArray) */
     struct bmhd_cursor cursor;                       /* RTG: the hardware mouse sprite (v1.21) */
+    struct bmhd_cd cd;                               /* v1.42: the CD drive */
+    struct bmhd_net net;                             /* v1.43: uaenet.device */
 };
 
 /* core 0, before the 68k starts: the hardfile lines of the machine's .uae
@@ -118,6 +165,27 @@ void bm_hd_service(void);
 
 /* RTG: uaegfx.card's wishes, 0 without a page */
 volatile struct bmhd_rtg *bm_hd_rtg(void);
+
+/* v1.42, the CD drive (bm_cd.c). Boot: the .uae's cdimage0 line. */
+void bm_cd_boot(const char *uae_text);
+/* bm_hd_map: where the 68k sees it */
+void bm_cd_attach(volatile struct bmhd_cd *c);
+/* core 2: a disc change asked for by the menu, between two requests */
+void bm_cd_poll(void);
+/* core 2: one BMHD_CD_READ */
+int32_t bm_cd_read(uint32_t lba, uint32_t n, volatile uint8_t *out);
+/* menu (any core): put the image path in ("" = take the disc out); done on
+   core 2 at its next round */
+void bm_cd_insert(const char *path);
+/* what is in now: "amiga/iso/x.iso" or "" (the .bin of a .cue: second) */
+const char *bm_cd_path(int which);
+/* 1 = this file is (part of) the disc in the drive */
+int bm_cd_in_use(const char *path);
+
+/* v1.43, the Amiga's network (bm_anet.c) */
+void bm_anet_attach(volatile struct bmhd_net *n);   /* bm_hd_map */
+void bm_anet_poll(void);                            /* core 2, every round: frames from the Amiga */
+int  bm_anet_from_wlan(const uint8_t *eth, uint32_t n);   /* core 2: 1 = it was the Amiga's */
 
 /* for the menu: the image of unit u ("" = none) */
 const char *bm_hd_unit_file(int u);

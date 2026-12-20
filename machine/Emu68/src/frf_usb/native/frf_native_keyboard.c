@@ -145,9 +145,14 @@ void frf_native_keyboard_report(struct frf_native_keyboard *s,
      * Ctrl+LEFT Alt+F11. USB HID: Ctrl 0x11; LGUI 0x08;
      * RGUI 0x80; LAlt 0x04; F11 0x44. Distinct from Pi reboot:
      * Ctrl+LEFT Shift+F11. Edge triggered; no host restart. */
-    const uint8_t soft_reset=(uint8_t)(((modifiers & 0x11u)!=0u) &&
-        (((modifiers & 0x88u)==0x88u) ||
-        ((modifiers & 0x04u) && contains(keys,0x44u))));
+    /* v1.44: with Right Ctrl as the right Amiga key (menu System) it
+       counts as that here too: Left Ctrl + Left Windows + Right Ctrl */
+    extern volatile int bm_rctrl_ramiga;
+    const uint8_t rmods=(uint8_t)(bm_rctrl_ramiga && (modifiers & 0x10u)
+                                  ? ((modifiers & ~0x10u) | 0x80u) : modifiers);
+    const uint8_t soft_reset=(uint8_t)(((rmods & 0x11u)!=0u) &&
+        (((rmods & 0x88u)==0x88u) ||
+        ((rmods & 0x04u) && contains(keys,0x44u))));
     if(soft_reset && !s->guest_soft_reset_held &&
        frf_vcia_guest_soft_reset_request)
         frf_vcia_guest_soft_reset_request();

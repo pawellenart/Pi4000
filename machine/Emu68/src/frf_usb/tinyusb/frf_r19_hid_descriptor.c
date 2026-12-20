@@ -58,10 +58,12 @@ static unsigned id_index(uint32_t report_id) {
 /* Returns positive only when a full gamepad collection has at least
  * x/y, hat, dpad or button with known bit ranges. Never guesses offsets.
  */
+static void cal_forget(const struct frf_hid_map *m);   /* 2W_Amiga: axis calibration, below */
 int frf_hid_gamepad_parse(struct frf_hid_map *out,const uint8_t *data,
                            uint16_t size) {
   if(!out) return 0;
   memset(out,0,sizeof(*out));
+  cal_forget(out);                 /* a new device in this map: learn its centre afresh */
   if(!data || !size || size>2048u) return 0;
   struct hid_state g={0};
   struct hid_state global_stack[4];
@@ -231,6 +233,66 @@ static int scale_direction(int value,int min,int max) {
   if(dead<1)dead=1;
   return value<midpoint-dead?-1:value>midpoint+dead?1:0;
 }
+
+/* 2W_Amiga: analog sticks through a gameport adapter (Rockfire RM-203U) are
+   uncalibrated, as under DOS: the centre sits well off the middle of the
+   logical range and full deflection one way never reaches its end - left/up
+   worked, right/down never passed the fixed threshold. So for analog axes
+   (16 values or more) the centre is learned from the first report (stick at
+   rest when plugged in), the travel from what it really reaches, and the
+   threshold is half the travel seen that way, at least 1/12 of the range.
+   Axes 0/1 are X/Y, 2/3 the second pair (Z, Rx): a gameport adapter sends
+   the second stick's / throttle's too, and with nothing on those pins they
+   sit at one end for good - read against the middle that was a held
+   left+up, which cancelled every right and down pressed on X/Y. Learned
+   from rest, an axis that never moves never gives a direction. */
+#define CAL_MAPS 8u
+#define CAL_AXES 4
+static struct {
+  const struct frf_hid_map *m;
+  int32_t c[CAL_AXES],lo[CAL_AXES],hi[CAL_AXES],prev[CAL_AXES];
+  int8_t dir[CAL_AXES];            /* direction now held, for the hysteresis */
+  uint8_t seen[CAL_AXES];
+} cal[CAL_MAPS];
+static void cal_forget(const struct frf_hid_map *m) {
+  for(unsigned i=0;i<CAL_MAPS;++i) if(cal[i].m==m) cal[i].m=0;
+}
+/* a pad's map was (re)filled for a new device: learn its axes afresh */
+void frf_hid_gamepad_forget(const struct frf_hid_map *m) { cal_forget(m); }
+static int axis_direction(const struct frf_hid_map *m,int a,int32_t v,int32_t min,int32_t max) {
+  int32_t range=max-min;
+  if(range<16) return scale_direction(v,min,max);
+  unsigned s=CAL_MAPS;
+  for(unsigned i=0;i<CAL_MAPS && s==CAL_MAPS;++i) if(cal[i].m==m) s=i;
+  for(unsigned i=0;i<CAL_MAPS && s==CAL_MAPS;++i)
+    if(!cal[i].m) { s=i; cal[i].m=m; for(int k=0;k<CAL_AXES;++k) cal[i].seen[k]=0; }
+  if(s==CAL_MAPS) return scale_direction(v,min,max);
+  if(!cal[s].seen[a]) {
+    cal[s].c[a]=cal[s].lo[a]=cal[s].hi[a]=cal[s].prev[a]=v; cal[s].seen[a]=1; cal[s].dir[a]=0;
+    extern void kprintf(const char*,...) __attribute__((weak));   /* host tests have none */
+    static const char *const nm[CAL_AXES]={"X","Y","Z","Rx"};
+    if(kprintf) kprintf("[PAD] axis %s: rest %d, range %d..%d\n",nm[a],(int)v,(int)min,(int)max);
+  }
+  /* the ends from two reports in a row: a gameport reading is a timed
+     charge and jitters, and one spike set the right-hand threshold past
+     where the stick really sits - right then dropped in and out */
+  int32_t p=cal[s].prev[a];
+  int32_t hv=v<p?v:p,lv=v>p?v:p;
+  cal[s].prev[a]=v;
+  if(lv<cal[s].lo[a]) cal[s].lo[a]=lv;
+  if(hv>cal[s].hi[a]) cal[s].hi[a]=hv;
+  int32_t c=cal[s].c[a],base=range/12;
+  int32_t dr=(cal[s].hi[a]-c)/3,dl=(c-cal[s].lo[a])/3;   /* on at a third of the travel */
+  if(dr<base)dr=base;
+  if(dl<base)dl=base;
+  /* hysteresis: held until back under half the threshold */
+  int d=cal[s].dir[a];
+  if(d>0)      d=v>c+dr/2?1:v<c-dl?-1:0;
+  else if(d<0) d=v<c-dl/2?-1:v>c+dr?1:0;
+  else         d=v>c+dr?1:v<c-dl?-1:0;
+  cal[s].dir[a]=(int8_t)d;
+  return d;
+}
 int frf_hid_gamepad_decode(const struct frf_hid_map *m,
                             const uint8_t *data,uint16_t len,
                             uint16_t *joy,int *fire) {
@@ -254,11 +316,11 @@ int frf_hid_gamepad_decode(const struct frf_hid_map *m,
     uint32_t raw=extract_bits(p,(uint16_t)n,f->bit,f->width);
     int32_t v=(f->min<0)?sign_extend(raw,f->width):(int32_t)raw;
     ++found;
-    if(f->kind==AXIS_X && !x_valid) {x=scale_direction(v,f->min,f->max);x_valid=1;}
-    if(f->kind==AXIS_Y && !y_valid) {y=scale_direction(v,f->min,f->max);y_valid=1;}
+    if(f->kind==AXIS_X && !x_valid) {x=axis_direction(m,0,v,f->min,f->max);x_valid=1;}
+    if(f->kind==AXIS_Y && !y_valid) {y=axis_direction(m,1,v,f->min,f->max);y_valid=1;}
     if(f->kind==HAT){hat=v;hat_min=f->min;}
-    if(f->kind==AXIS_DX)dx=scale_direction(v,f->min,f->max);
-    if(f->kind==AXIS_DY)dy=scale_direction(v,f->min,f->max);
+    if(f->kind==AXIS_DX)dx=axis_direction(m,2,v,f->min,f->max);
+    if(f->kind==AXIS_DY)dy=axis_direction(m,3,v,f->min,f->max);
     if(f->kind==BUTTON){have_button=1;if(v)pressed=1;}
     if(f->kind==DP_UP) up|=(v!=0);
     if(f->kind==DP_DOWN) down|=(v!=0);

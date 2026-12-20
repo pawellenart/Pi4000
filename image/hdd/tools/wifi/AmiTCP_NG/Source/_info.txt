@@ -1,0 +1,3 @@
+The complete source of AmiTCP_NG 4.1.8 (GNU GPL version 2, see ../COPYING),
+exactly as tagged v4.1.8 at https://github.com/MW0MWZ/AmiTCP_NG .
+Pi4000 ships the program unchanged.

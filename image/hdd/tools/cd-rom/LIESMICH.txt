@@ -1,0 +1,43 @@
+CD-LAUFWERK CD0 FUER DEN AMIGA (Pi4000)
+=======================================
+
+Pi4000 hat ein CD-ROM-Laufwerk: Einheit 4 von bmhd.device. Die Discs
+sind Abbilder (.iso, .cue/.bin) im Ordner amiga/iso der SD-Karte und werden
+im Menue eingelegt: F11 -> Laufwerke -> CD0.
+
+Damit der Amiga die CD lesen kann, braucht er einmalig ein CD-Dateisystem
+und einen Eintrag CD0. Beides ist in diesem Ordner.
+
+SO GEHT'S
+---------
+1. Den Ordner "tools" als Laufwerk einbinden: F11 -> Laufwerke -> DH1
+   (oder ein freies DH) -> [tools], dann Speichern (Neustart).
+2. Auf der Workbench das Laufwerk "tools" oeffnen, darin "cd-rom".
+3. Doppelklick auf "CD-ROM-Install". Fertig.
+4. Disc einlegen: F11 -> Laufwerke -> CD0. Die CD erscheint mit ihrem
+   eigenen Namen auf der Workbench.
+Danach kann das DH-Laufwerk wieder auf "Aus".
+
+FUER BASTLER: VON HAND
+----------------------
+In der Shell, in diesem Ordner (cd tools:cd-rom):
+  copy L/ODFileSystem020 L:ODFileSystem      (68000: L/ODFileSystem)
+  copy DOSDrivers/CD0 DEVS:DOSDrivers/
+  copy DOSDrivers/CD0.info DEVS:DOSDrivers/
+  mount CD0:
+Ein vorhandenes CD0 in DEVS:DOSDrivers vorher sichern oder loeschen
+(OS 3.9 hat eins fuer scsi.device Einheit 2) - dann neu starten statt
+"mount". Wichtig im Eintrag: Device = bmhd.device, Unit = 4.
+Mit dem eigenen CDFileSystem von OS 3.9 geht es auch: in dessen CD0 nur
+Device und Unit aendern.
+
+INHALT
+------
+CD-ROM-Install            das Installationsskript (AmigaDOS, per IconX)
+DOSDrivers/CD0(.info)     der Eintrag fuer CD0
+L/ODFileSystem(020)       CD-Dateisystem ODFileSystem 1.0.0-rc1 von
+                          Stefan Reinauer (BSD-Lizenz, siehe L/ODFileSystem-LICENSE.txt),
+                          mit einer kleinen Korrektur von Pi4000: unter
+                          Workbench 3.1 blieben CD-Fenster sonst leer
+
+Mehr: https://github.com/simplemusic-repo/Pi4000/blob/main/docs/CDROM.md

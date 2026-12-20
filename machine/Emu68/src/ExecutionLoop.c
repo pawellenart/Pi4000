@@ -748,6 +748,17 @@ void MainLoop()
                     node = M68K_GetTranslationUnit((void*)(uintptr_t)copyPC);
                 }
 
+#ifdef AGA_PISTORM
+                /* v1.44: patched code (M68k_Translator.c smc_*) is checked on
+                   every entry - keep it out of the quick lookups */
+                if (node->mt_FetchCount & 3) {
+                    M68K_LoadContext(getCTX());
+                    setLastPC(~0u);
+                    ARMCode = node->mt_ARMEntryPoint;
+                    ARMCode();
+                    continue;
+                }
+#endif
 #if EMU68_USE_LRU
                 LRU_InsertBlock(node);
 #endif

@@ -273,6 +273,10 @@ static inline void aga_nap_before(uint64_t deadline)
     else __asm__ volatile("yield");
 }
 extern int aga_hdmi_force;          /* cmdline aga.hdmiforce: preskoči HDMI clock check */
+/* 2W_Amiga (aga_hvs.c): 1 when the firmware drives composite (TV out), not
+   HDMI. aga_composite_force: cmdline aga.composite (1) / aga.nocomposite (-1) */
+extern int aga_composite_force;
+int aga_composite(void);
 
 /* aga_hvs.c: reboot the Pi into AGA (tryboot.txt, one shot) or ECS (config.txt) */
 void aga_reboot(int tryboot);

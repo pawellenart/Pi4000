@@ -30,3 +30,4 @@ int main(int argc, char **argv)
     puts("OK");
     return 0;
 }
+int bm_osd_lang_en(void) { return 1; }   /* the menu language: English */

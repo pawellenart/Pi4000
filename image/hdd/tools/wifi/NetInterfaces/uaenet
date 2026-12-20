@@ -1,0 +1,7 @@
+# Pi4000: the network over the Pi's WLAN - uaenet.device unit 0.
+# The address comes from Pi4000's own router (DHCP): the Amiga is 10.0.2.15,
+# gateway 10.0.2.2, name server 10.0.2.3 - as in WinUAE.
+device=uaenet.device
+unit=0
+configure=dhcp
+requiresinitdelay=no

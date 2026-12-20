@@ -56,7 +56,7 @@ The build tools are Linux programs. WSL runs them inside Windows.
    wsl -d Ubuntu -- bash scripts/wsl-build.sh image
    ```
 
-The image is now in `work\out\`, for example `Pi4000v1.38.img`. Go on with
+The image is now in `work\out\`, for example `Pi4000v1.44.img`. Go on with
 [SETUP.md](SETUP.md).
 
 ### All commands of `wsl-build.sh`
@@ -64,9 +64,9 @@ The image is now in `work\out\`, for example `Pi4000v1.38.img`. Go on with
 | Command | Does |
 |---|---|
 | `scripts/wsl-build.sh setup` | Installs the packages |
-| `scripts/wsl-build.sh` | Builds both kernels |
-| `scripts/wsl-build.sh 3` or `4` | Builds one kernel |
-| `scripts/wsl-build.sh image` | Builds both kernels and the SD image |
+| `scripts/wsl-build.sh` | Builds all three kernels (Pi 3, Pi 4, Pi 500) |
+| `scripts/wsl-build.sh 3`, `4` or `500` | Builds one kernel |
+| `scripts/wsl-build.sh image` | Builds the three kernels and the SD image (it starts on every supported Pi, the Pi 500 included) |
 | `scripts/wsl-build.sh test` | Runs the tests that work on a PC |
 | `scripts/wsl-build.sh pi500` | Builds the [Pi 500 test card](PI500.md#stage-1-the-start-up-test) |
 | `scripts/wsl-build.sh pi500-amiga` | Builds the [Pi 500 card](PI500.md#stage-2-the-amiga-picture) |

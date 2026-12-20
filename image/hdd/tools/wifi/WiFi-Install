@@ -1,0 +1,123 @@
+; Pi4000: the network for the Amiga over the Pi's WLAN - double-click (IconX).
+; The network card is uaenet.device unit 0 (in Pi4000, as in WinUAE).
+; 1. a TCP/IP stack: Roadshow (OS 3.2) or AmiTCP_NG already there - kept;
+;    none there - AmiTCP_NG (free, GPL-2) from the drawer AmiTCP_NG
+; 2. DEVS:NetInterfaces/uaenet (DHCP)
+; 3. S:User-Startup: starts the network at every start (block Pi4000-WiFi)
+; 4. starts the network now
+FailAt 21
+Echo "*NPi4000 WLAN / WiFi (uaenet.device)*N"
+If NOT EXISTS NetInterfaces/uaenet
+  Echo "Bitte per Doppelklick auf das Symbol starten."
+  Echo "Please start it with a double-click on its icon."
+  Skip ende
+EndIf
+If EXISTS LIBS:AmiTCP_NG.version
+  Echo "AmiTCP_NG ist schon da / is there already."
+  Skip iface
+EndIf
+If EXISTS LIBS:bsdsocket.library
+  If EXISTS C:AddNetInterface
+    Echo "Roadshow ist da (OS 3.2) / Roadshow is there (OS 3.2)."
+    Skip iface
+  EndIf
+  Echo "Ein anderer TCP/IP-Stack ist installiert (z.B. Genesis, Miami)."
+  Echo "Another TCP/IP stack is installed (e.g. Genesis, Miami)."
+  Echo "Den kann man selbst einrichten: uaenet.device, Einheit 0, DHCP."
+  Echo "It can be set up by hand: uaenet.device, unit 0, DHCP."
+  Echo "Oder hier AmiTCP_NG dazu installieren (der alte bleibt gesichert)."
+  Echo "Or install AmiTCP_NG here alongside (the old one is kept)."
+  Ask "AmiTCP_NG installieren / install AmiTCP_NG? (y/n)"
+  If NOT WARN
+    Skip ende
+  EndIf
+  If EXISTS SYS:Libs/bsdsocket.library
+    If NOT EXISTS SYS:Libs/bsdsocket.library.vor-Pi4000
+      Copy SYS:Libs/bsdsocket.library SYS:Libs/bsdsocket.library.vor-Pi4000 QUIET
+      Echo "Alte / old bsdsocket.library: SYS:Libs/bsdsocket.library.vor-Pi4000"
+    EndIf
+  EndIf
+EndIf
+
+Echo "AmiTCP_NG wird installiert / installing AmiTCP_NG ..."
+Copy AmiTCP_NG/data/Libs/bsdsocket.library LIBS: QUIET
+If WARN
+  Echo "FEHLER: LIBS:bsdsocket.library konnte nicht kopiert werden."
+  Echo "ERROR: could not copy LIBS:bsdsocket.library."
+  Skip ende
+EndIf
+Copy AmiTCP_NG/data/Libs/usergroup.library LIBS: QUIET
+Copy AmiTCP_NG/data/C/#? C: QUIET
+If WARN
+  Echo "FEHLER: die Befehle konnten nicht nach C: kopiert werden."
+  Echo "ERROR: could not copy the commands to C:."
+  Skip ende
+EndIf
+If NOT EXISTS SYS:AmiTCP
+  MakeDir SYS:AmiTCP
+EndIf
+If NOT EXISTS SYS:AmiTCP/db
+  MakeDir SYS:AmiTCP/db
+EndIf
+If NOT EXISTS SYS:AmiTCP/db/AmiTCP.config
+  Copy AmiTCP_NG/data/db/AmiTCP.config SYS:AmiTCP/db/ QUIET
+EndIf
+If NOT EXISTS SYS:AmiTCP/db/netdb
+  Copy AmiTCP_NG/data/db/netdb SYS:AmiTCP/db/ QUIET
+EndIf
+Assign >NIL: AmiTCP: SYS:AmiTCP
+If NOT EXISTS DEVS:Internet
+  MakeDir DEVS:Internet
+EndIf
+If NOT EXISTS DEVS:Internet/hosts
+  Copy AmiTCP_NG/data/Devs/Internet/hosts DEVS:Internet/ QUIET
+EndIf
+If NOT EXISTS S:Network-Startup
+  Copy AmiTCP_NG/data/S/Network-Startup S: QUIET
+EndIf
+Copy Startup/AmiTCP_NG.version LIBS:AmiTCP_NG.version QUIET
+Echo "AmiTCP_NG ok (SYS:AmiTCP, LIBS:, C:)"
+
+Lab iface
+If NOT EXISTS DEVS:NetInterfaces
+  MakeDir DEVS:NetInterfaces
+EndIf
+Copy NetInterfaces/uaenet DEVS:NetInterfaces/uaenet QUIET
+If WARN
+  Echo "FEHLER: DEVS:NetInterfaces/uaenet konnte nicht geschrieben werden."
+  Echo "ERROR: could not write DEVS:NetInterfaces/uaenet."
+  Skip ende
+EndIf
+Echo "DEVS:NetInterfaces/uaenet ok"
+
+Search >NIL: S:User-Startup "BEGIN Pi4000-WiFi" QUIET
+If WARN
+  If EXISTS S:User-Startup
+    Join S:User-Startup Startup/Pi4000-WiFi AS T:Pi4000-WiFi-us
+    Copy T:Pi4000-WiFi-us S:User-Startup QUIET
+    Delete >NIL: T:Pi4000-WiFi-us QUIET
+  Else
+    Copy Startup/Pi4000-WiFi S:User-Startup QUIET
+  EndIf
+  Echo "S:User-Startup ok (Netz bei jedem Start / network at every start)"
+EndIf
+
+Echo "*NNetzwerk startet / starting the network ..."
+If EXISTS SYS:AmiTCP/db
+  Assign >NIL: AmiTCP: SYS:AmiTCP
+EndIf
+C:AddNetInterface DEVS:NetInterfaces/uaenet
+If WARN
+  Echo "(laeuft schon? Nach einem Neustart startet es von selbst.)"
+  Echo "(running already? After a restart it starts by itself.)"
+EndIf
+If EXISTS C:ShowNetStatus
+  C:ShowNetStatus
+EndIf
+Echo "*NFertig. Die Verbindung ins Netz geht ueber das WLAN des Pi:"
+Echo "F11 -> WLAN muss 'verbunden' zeigen. Test in der Shell: ping aminet.net"
+Echo "Done. The way out goes through the Pi's WLAN:"
+Echo "F11 -> WLAN must say 'connected'. Test in a Shell: ping aminet.net"
+Lab ende
+Echo ""
+Ask "Return druecken / press Return"

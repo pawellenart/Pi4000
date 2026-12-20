@@ -53,6 +53,7 @@ typedef struct {
     uint8_t *in;  uint32_t inlen;
     uint8_t *out; uint32_t olen, opos;
     uint32_t push_ms;
+    uint32_t owed;                                       /* taken from lwIP, not yet given back to the window */
 } sc_t;
 
 static sc_t *sconn[SMB_MAXCONN];
@@ -108,17 +109,28 @@ static int sc_work(sc_t *c)
     }
     return 0;
 }
+/* The other side may send what fits into the input, never more. Refusing data
+   instead makes lwIP drop what comes behind it: a PC that asks for several
+   pieces ahead then waited longer and longer for its own repeats. */
+static void sc_window(sc_t *c)
+{
+    uint32_t open = TCP_WND - c->owed, room = SMB_INCAP - c->inlen;
+    uint32_t n = room > open ? room - open : 0;
+    if (n > c->owed) n = c->owed;
+    if (!n) return;
+    c->owed -= n;
+    tcp_recved(c->pcb, (u16_t)n);
+}
 static err_t sc_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
 {
     sc_t *c = arg;
     (void)err;
     if (!c) { if (p) pbuf_free(p); return ERR_OK; }
     if (!p) { sc_close(c); return ERR_OK; }
-    /* still answering, or no room: lwIP keeps it and offers it again (bm_netsvc_poll) */
-    if (c->olen || c->inlen + p->tot_len > SMB_INCAP) return ERR_MEM;
+    if (c->inlen + p->tot_len > SMB_INCAP) return ERR_MEM;       /* does not happen: sc_window */
     pbuf_copy_partial(p, c->in + c->inlen, p->tot_len, 0);
     c->inlen += p->tot_len;
-    tcp_recved(pcb, p->tot_len);
+    c->owed += p->tot_len;
     pbuf_free(p);
     if (sc_work(c)) {
         tcp_arg(pcb, 0); tcp_recv(pcb, 0); tcp_sent(pcb, 0); tcp_err(pcb, 0);
@@ -127,6 +139,7 @@ static err_t sc_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
         sc_free(c);
         return ERR_ABRT;
     }
+    sc_window(c);
     return ERR_OK;
 }
 static err_t sc_sent(void *arg, struct tcp_pcb *pcb, u16_t len)
@@ -505,6 +518,7 @@ void bm_netsvc_poll(void)
         } else if (c->pcb->unsent && now != c->push_ms) { c->push_ms = now; tcp_output(c->pcb); }
         if (!c->olen && c->inlen >= 4) {
             if (sc_work(c)) { sc_close(c); continue; }
+            sc_window(c);
         }
         if (!c->olen && c->pcb->refused_data) tcp_process_refused_data(c->pcb);
     }

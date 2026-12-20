@@ -14,8 +14,8 @@
 
 #define NAME    "bmhd.device"
 #define VERSION 1
-#define REVISION 0
-#define IDSTR   "bmhd.device 1.0 (07.12.2026) BM-Amiga"
+#define REVISION 1
+#define IDSTR   "bmhd.device 1.1 (20.12.2026) Pi4000"
 
 struct BMHDDev;
 struct BMUnit { struct BMHDDev *dev; ULONG num; };
@@ -26,10 +26,15 @@ struct BMHDDev {
     volatile struct bmhd_shared *mb;
     struct SignalSemaphore sem;
     ULONG seq;
-    struct BMUnit unit[BMHD_UNITS];
+    struct BMUnit unit[BMHD_UNITS + 1];   /* + the CD drive (BMHD_CD_UNIT) */
     char used[16][32];               /* DOS names mounted so far */
     int nused;
     ULONG mounted;
+    /* v1.42, the CD drive */
+    struct List cd_ints;             /* TD_ADDCHANGEINT requests */
+    struct Interrupt cd_vbl;         /* looks for a disc change every frame */
+    ULONG cd_vbl_on, cd_seen, cd_ua, cd_nlog;
+    UBYTE sense[18];                 /* for REQUEST SENSE */
 };
 
 /* RTF_AUTOINIT table, the RomTag (stubs.S) points here. The device lives in
@@ -944,6 +949,7 @@ static APTR boot_board(struct Library *eb)
 
 /* rtg.c: the built-in Picasso96 card, uaegfx.card */
 void rtg_install(volatile struct bmhd_shared *m);
+void net_install(volatile struct bmhd_shared *m);
 
 struct BMHDDev *dev_init(struct BMHDDev *d, BPTR seg)
 {
@@ -955,7 +961,10 @@ struct BMHDDev *dev_init(struct BMHDDev *d, BPTR seg)
     d->lib.lib_Revision = REVISION;
     d->lib.lib_IdString = IDSTR;
     InitSemaphore(&d->sem);
-    for (int i = 0; i < (int)BMHD_UNITS; i++) { d->unit[i].dev = d; d->unit[i].num = (ULONG)i; }
+    for (int i = 0; i <= (int)BMHD_UNITS; i++) { d->unit[i].dev = d; d->unit[i].num = (ULONG)i; }
+    d->cd_ints.lh_Head = (struct Node *)&d->cd_ints.lh_Tail;
+    d->cd_ints.lh_Tail = 0;
+    d->cd_ints.lh_TailPred = (struct Node *)&d->cd_ints.lh_Head;
     ULONG page = bmhd_page;
     /* not patched (no kernel support): the placeholder's top byte. Not the
        whole placeholder - the kernel patches every copy of it it finds. */
@@ -966,7 +975,9 @@ struct BMHDDev *dev_init(struct BMHDDev *d, BPTR seg)
         return d;
     }
     d->mb->reserved[2] = 0;          /* v1.31: Forbid() until the kernel says AmigaOS is up */
+    d->cd_seen = d->cd_ua = d->mb->cd.changes;   /* v1.42: the disc in at power-on is no change */
     rtg_install(d->mb);              /* uaegfx.card (rtg.c), before the drives */
+    net_install(d->mb);              /* v1.43: uaenet.device (net.c) */
     ULONG n = d->mb->units;
     dbg("[BMHD] page at "); dbg_hex(page); dbg(", units "); dbg_hex(n); dbg("\n");
     if (!n) { d->mb->reserved[1] = 0x8000u; return d; }
@@ -997,6 +1008,14 @@ LONG dev_open(struct BMHDDev *d, struct IOStdReq *io, ULONG unit, ULONG flags)
        asks TD_CHANGESTATE before it boots from it - a failed open meant
        "no disk" and AROS never started from a folder drive. Block commands
        on a folder unit are refused in dev_beginio. */
+    if (d->mb && unit == BMHD_CD_UNIT) {   /* v1.42: the CD drive is always there, a disc or not */
+        dbg("[BMHD] CD0: OpenDevice unit 4\n");
+        io->io_Unit = &d->unit[unit];
+        io->io_Error = 0;
+        d->lib.lib_OpenCnt++;
+        d->lib.lib_Flags &= ~LIBF_DELEXP;
+        return 0;
+    }
     if (!d->mb || unit >= d->mb->units || unit >= BMHD_UNITS || !d->mb->unit_info[unit].present) {
         io->io_Error = IOERR_OPENFAIL;
         return IOERR_OPENFAIL;
@@ -1020,6 +1039,376 @@ BPTR dev_expunge(struct BMHDDev *d) { (void)d; return 0; }
 ULONG dev_null(void) { return 0; }
 LONG dev_abort(struct IOStdReq *io) { (void)io; return 0; }
 
+
+/* ---- v1.42: the CD drive (unit 4) ------------------------------------------
+   A CD-ROM drive as on an A4000's SCSI bus: SCSI commands through
+   HD_SCSICMD for the CD file system (OS 3.9's CDFileSystem, AmiCDFS ...),
+   and trackdisk-style reads of the 2048-byte sectors. The kernel reads the
+   image (machine/arm/bm_cd.c); the disc changes from the F11 menu. */
+
+extern void cd_vbl_stub(void);
+void cd_vbl(struct BMHDDev *d);
+
+/* n sectors from lba (n <= BMHD_CD_MAXSEC): bytes skip .. skip+take-1 of
+   them to dst. The kernel's answer: n, or < 0 (bm_hd.h) */
+static LONG cd_req(struct BMHDDev *d, ULONG lba, ULONG n, UBYTE *dst, ULONG skip, ULONG take)
+{
+    volatile struct bmhd_shared *m = d->mb;
+    int sem = page_lock(d);
+    m->cmd = BMHD_CD_READ;
+    m->unit = BMHD_CD_UNIT;
+    m->lba = lba;
+    m->count = n;
+    m->seq = ++d->seq;
+    m->state = BMHD_REQ;
+    for (;;) {
+        ULONG st = m->state;
+        if ((st == BMHD_DONE || st == BMHD_ERROR) && m->completed == d->seq) break;
+    }
+    LONG res = (LONG)m->result;
+    if (res == (LONG)n) CopyMem((UBYTE *)m->data + skip, dst, take);
+    m->state = BMHD_IDLE;
+    page_unlock(d, sem);
+    return res;
+}
+
+/* whole sectors; 0 = ok, else the kernel's error */
+static LONG cd_sectors(struct BMHDDev *d, ULONG lba, ULONG n, UBYTE *buf)
+{
+    while (n) {
+        ULONG k = n > BMHD_CD_MAXSEC ? BMHD_CD_MAXSEC : n;
+        LONG r = cd_req(d, lba, k, buf, 0, k * 2048);
+        if (r != (LONG)k) return r < 0 ? r : -4;
+        lba += k; n -= k; buf += k * 2048;
+    }
+    return 0;
+}
+
+/* trackdisk reads: any byte offset and length */
+static LONG cd_bytes(struct BMHDDev *d, ULONG hi, ULONG lo, ULONG len, UBYTE *buf)
+{
+    ULONG lba = (hi << 21) | (lo >> 11), in = lo & 2047;
+    while (len) {
+        ULONG k = (in + len + 2047) >> 11;
+        if (k > BMHD_CD_MAXSEC) k = BMHD_CD_MAXSEC;
+        ULONG take = k * 2048 - in;
+        if (take > len) take = len;
+        LONG r = cd_req(d, lba, k, buf, in, take);
+        if (r != (LONG)k) return r < 0 ? r : -4;
+        lba += k; len -= take; buf += take; in = 0;
+    }
+    return 0;
+}
+
+/* VERTB server (stubs.S): a disc went in or out -> the change interrupts */
+void cd_vbl(struct BMHDDev *d)
+{
+    ULONG c = d->mb->cd.changes;
+    if (c == d->cd_seen) return;
+    d->cd_seen = c;
+    for (struct Node *n = d->cd_ints.lh_Head; n->ln_Succ; n = n->ln_Succ) {
+        struct IOStdReq *r = (struct IOStdReq *)n;
+        if (r->io_Data) Cause(r->io_Data);
+    }
+}
+
+static void put(UBYTE *b, ULONG max, ULONG i, ULONG v) { if (i < max) b[i] = (UBYTE)v; }
+static void put32(UBYTE *b, ULONG max, ULONG i, ULONG v)
+{
+    put(b, max, i, v >> 24); put(b, max, i + 1, v >> 16); put(b, max, i + 2, v >> 8); put(b, max, i + 3, v);
+}
+/* a CD address: the sector, or minute/second/frame (+ 2 s lead-in) */
+static void put_addr(UBYTE *b, ULONG max, ULONG i, ULONG lba, int msf)
+{
+    if (!msf) { put32(b, max, i, lba); return; }
+    lba += 150;
+    put(b, max, i, 0); put(b, max, i + 1, lba / 4500); put(b, max, i + 2, lba / 75 % 60); put(b, max, i + 3, lba % 75);
+}
+static const char inq_vendor[] = "PI4000  CD-ROM          1.42";
+
+/* the mode pages a CD file system may ask for; returns the bytes */
+static ULONG mode_page(UBYTE *b, ULONG max, ULONG i, ULONG pc)
+{
+    ULONG s = i;
+    if (pc == 0x01 || pc == 0x3f) {                     /* read error recovery */
+        put(b, max, i, 0x01); put(b, max, i + 1, 6);
+        for (int k = 2; k < 8; k++) put(b, max, i + k, 0);
+        i += 8;
+    }
+    if (pc == 0x0e || pc == 0x3f) {                     /* CD audio control */
+        static const UBYTE p[16] = { 0x0e, 14, 4, 0, 0, 0, 0, 75, 1, 0xff, 2, 0xff, 0, 0, 0, 0 };
+        for (int k = 0; k < 16; k++) put(b, max, i + k, p[k]);
+        i += 16;
+    }
+    if (pc == 0x2a || pc == 0x3f) {                     /* capabilities: reads, tray, eject */
+        static const UBYTE p[22] = { 0x2a, 20, 0, 0, 0, 0, 0x29, 0, 0x05, 0x80, 0x01, 0x00,
+                                     0x00, 0x40, 0x05, 0x80, 0, 0, 0, 0, 0, 0 };
+        for (int k = 0; k < 22; k++) put(b, max, i + k, p[k]);
+        i += 22;
+    }
+    return i - s;
+}
+
+static LONG cd_scsi(struct BMHDDev *d, struct IOStdReq *io)
+{
+    struct SCSICmd *sc = io->io_Data;
+    if (!sc || io->io_Length < sizeof *sc || !sc->scsi_Command) return IOERR_BADLENGTH;
+    volatile struct bmhd_cd *c = &d->mb->cd;
+    const UBYTE *cdb = sc->scsi_Command;
+    UBYTE *b = (UBYTE *)sc->scsi_Data;
+    ULONG max = b ? sc->scsi_Length : 0, act = 0, key = 0, asc = 0;
+    UBYTE op = cdb[0];
+    ULONG present = c->present, blocks = c->blocks, nt = c->ntracks;
+    sc->scsi_Actual = 0;
+    sc->scsi_CmdActual = sc->scsi_CmdLength;
+    sc->scsi_Status = 0;
+    sc->scsi_SenseActual = 0;
+    io->io_Actual = sizeof *sc;
+    if (op != 0x12 && op != 0x03 && d->cd_ua != c->changes) {   /* the disc changed: once */
+        d->cd_ua = c->changes;
+        key = 6; asc = 0x28;
+        goto check;
+    }
+    switch (op) {
+    case 0x00:                                           /* TEST UNIT READY */
+        if (!present) { key = 2; asc = 0x3a; }
+        break;
+    case 0x03: {                                         /* REQUEST SENSE */
+        ULONG n = cdb[4] < 18 ? cdb[4] : 18;
+        for (ULONG i = 0; i < 18; i++) put(b, max, i, d->sense[i]);
+        act = n;
+        memset(d->sense, 0, sizeof d->sense);
+        d->sense[0] = 0x70; d->sense[7] = 10;
+        break;
+    }
+    case 0x12: {                                         /* INQUIRY */
+        if (cdb[1] & 1) { key = 5; asc = 0x24; break; }
+        put(b, max, 0, 0x05); put(b, max, 1, 0x80); put(b, max, 2, 0x02); put(b, max, 3, 0x02);
+        put(b, max, 4, 31); put(b, max, 5, 0); put(b, max, 6, 0); put(b, max, 7, 0);
+        for (int i = 0; i < 28; i++) put(b, max, 8 + i, (UBYTE)inq_vendor[i]);
+        act = cdb[4] < 36 ? cdb[4] : 36;
+        break;
+    }
+    case 0x1a: case 0x5a: {                              /* MODE SENSE (6), (10) */
+        int ten = op == 0x5a;
+        ULONG pc = cdb[2] & 0x3f, hl = ten ? 8 : 4, bd = (cdb[1] & 8) ? 0 : 8;
+        if (pc != 0x01 && pc != 0x0e && pc != 0x2a && pc != 0x3f && pc != 0) { key = 5; asc = 0x24; break; }
+        ULONG i = hl;
+        if (bd) {
+            ULONG nb = blocks > 0xffffff ? 0xffffff : blocks;
+            put32(b, max, i, nb); put(b, max, i, 0);
+            put32(b, max, i + 4, 2048);
+            i += 8;
+        }
+        if (pc) i += mode_page(b, max, i, pc);
+        if (ten) { put(b, max, 0, (i - 2) >> 8); put(b, max, 1, i - 2); for (int k = 2; k < 6; k++) put(b, max, k, 0);
+                   put(b, max, 6, 0); put(b, max, 7, bd); }
+        else { put(b, max, 0, i - 1); put(b, max, 1, 0); put(b, max, 2, 0); put(b, max, 3, bd); }
+        ULONG al = ten ? ((ULONG)cdb[7] << 8 | cdb[8]) : cdb[4];
+        act = i < al ? i : al;
+        break;
+    }
+    case 0x15: case 0x55:                                /* MODE SELECT: block size etc. - taken */
+        act = max;
+        break;
+    case 0x1b: case 0x1e: case 0x2b: case 0x0b: case 0x2f: case 0x35: case 0x4b: case 0x4e:
+        break;                                           /* start/stop, lock, seek, verify ... */
+    case 0x25:                                           /* READ CAPACITY */
+        if (!present) { key = 2; asc = 0x3a; break; }
+        put32(b, max, 0, blocks ? blocks - 1 : 0);
+        put32(b, max, 4, 2048);
+        act = 8;
+        break;
+    case 0x08: case 0x28: case 0xa8: case 0xbe: {        /* READ (6), (10), (12), READ CD */
+        ULONG lba, n;
+        if (op == 0x08) { lba = ((ULONG)(cdb[1] & 0x1f) << 16) | ((ULONG)cdb[2] << 8) | cdb[3]; n = cdb[4] ? cdb[4] : 256; }
+        else {
+            lba = ((ULONG)cdb[2] << 24) | ((ULONG)cdb[3] << 16) | ((ULONG)cdb[4] << 8) | cdb[5];
+            n = op == 0x28 ? ((ULONG)cdb[7] << 8 | cdb[8])
+              : op == 0xbe ? ((ULONG)cdb[6] << 16 | (ULONG)cdb[7] << 8 | cdb[8])
+              : ((ULONG)cdb[6] << 24 | (ULONG)cdb[7] << 16 | (ULONG)cdb[8] << 8 | cdb[9]);
+            if (op == 0xbe && (cdb[9] & 0xf8) != 0x10) { key = 5; asc = 0x24; break; }   /* user data only */
+        }
+        if (!present) { key = 2; asc = 0x3a; break; }
+        if (lba > blocks || n > blocks - lba) { key = 5; asc = 0x21; break; }
+        if (n > max / 2048) n = max / 2048;
+        LONG r = n ? cd_sectors(d, lba, n, b) : 0;
+        if (r == -1) { key = 2; asc = 0x3a; break; }
+        if (r == -2) { key = 5; asc = 0x21; break; }
+        if (r == -3) { key = 5; asc = 0x64; break; }    /* an audio track */
+        if (r) { key = 3; asc = 0x11; break; }
+        act = n * 2048;
+        break;
+    }
+    case 0x43: {                                         /* READ TOC */
+        if (!present) { key = 2; asc = 0x3a; break; }
+        int msf = cdb[1] & 2;
+        ULONG fmt = cdb[2] & 15, first = cdb[6], al = (ULONG)cdb[7] << 8 | cdb[8], i = 4;
+        if (!fmt && (cdb[9] & 0xc0)) fmt = cdb[9] >> 6;
+        if (fmt == 0) {
+            if (first > nt && first != 0xaa) { key = 5; asc = 0x24; break; }
+            for (ULONG t = 0; t <= nt; t++) {
+                ULONG no = t < nt ? t + 1 : 0xaa;
+                if (t < nt && no < first) continue;
+                if (t < nt && first == 0xaa) continue;
+                put(b, max, i, 0); put(b, max, i + 1, 0x10 | (t < nt ? c->ctl[t] : 4));
+                put(b, max, i + 2, no); put(b, max, i + 3, 0);
+                put_addr(b, max, i + 4, c->start[t], msf);
+                i += 8;
+            }
+            put(b, max, 2, 1); put(b, max, 3, nt);
+        } else if (fmt == 1) {                           /* sessions: one */
+            put(b, max, 2, 1); put(b, max, 3, 1);
+            put(b, max, 4, 0); put(b, max, 5, 0x10 | c->ctl[0]); put(b, max, 6, 1); put(b, max, 7, 0);
+            put_addr(b, max, 8, c->start[0], msf);
+            i = 12;
+        } else { key = 5; asc = 0x24; break; }
+        put(b, max, 0, (i - 2) >> 8); put(b, max, 1, i - 2);
+        act = i < al ? i : al;
+        break;
+    }
+    case 0x42: {                                         /* READ SUB-CHANNEL: nothing is playing */
+        ULONG al = (ULONG)cdb[7] << 8 | cdb[8], n = 4, fmt = cdb[3];
+        put(b, max, 0, 0); put(b, max, 1, 0x15);
+        if (cdb[2] & 0x40) {
+            n = fmt == 1 ? 16 : 24;
+            for (ULONG k = 4; k < n; k++) put(b, max, k, 0);
+            put(b, max, 4, fmt);
+            if (fmt == 1) { put(b, max, 5, 0x10 | c->ctl[0]); put(b, max, 6, 1); put(b, max, 7, 1); }
+        }
+        put(b, max, 2, 0); put(b, max, 3, n - 4);
+        act = n < al ? n : al;
+        break;
+    }
+    default:                                             /* playing audio, writing ...: not here */
+        key = 5; asc = 0x20;
+        break;
+    }
+    if (act > max) act = max;
+    sc->scsi_Actual = act;
+check:
+    if (d->cd_nlog < 80) {                               /* log.txt: what the file system asks */
+        d->cd_nlog++;
+        dbg("[BMHD] CD0 SCSI "); dbg_hex(op); dbg(" len "); dbg_hex(max);
+        dbg(key ? " -> sense " : " -> ok "); dbg_hex(key << 16 | asc); dbg("\n");
+    }
+    if (!key) return 0;
+    memset(d->sense, 0, sizeof d->sense);
+    d->sense[0] = 0x70; d->sense[2] = (UBYTE)key; d->sense[7] = 10; d->sense[12] = (UBYTE)asc;
+    sc->scsi_Status = 2;                                 /* CHECK CONDITION */
+    if ((sc->scsi_Flags & SCSIF_AUTOSENSE) && sc->scsi_SenseData) {
+        ULONG n = sc->scsi_SenseLength < 18 ? sc->scsi_SenseLength : 18;
+        CopyMem(d->sense, sc->scsi_SenseData, n);
+        sc->scsi_SenseActual = (UWORD)n;
+    }
+    return HFERR_BadStatus;
+}
+
+static const UWORD cd_cmds[] = {
+    CMD_READ, CMD_WRITE, CMD_UPDATE, CMD_CLEAR, TD_MOTOR, TD_SEEK, TD_FORMAT, TD_REMOVE,
+    TD_CHANGENUM, TD_CHANGESTATE, TD_PROTSTATUS, TD_GETDRIVETYPE, TD_ADDCHANGEINT, TD_REMCHANGEINT,
+    TD_GETGEOMETRY, TD_EJECT, TD_READ64, TD_SEEK64, HD_SCSICMD,
+    NSCMD_DEVICEQUERY, NSCMD_TD_READ64, NSCMD_TD_SEEK64, 0
+};
+
+static void cd_beginio(struct BMHDDev *d, struct IOStdReq *io)
+{
+    volatile struct bmhd_cd *c = &d->mb->cd;
+    LONG err = 0;
+    io->io_Error = 0;
+    if (io->io_Command != HD_SCSICMD && d->cd_nlog < 80) {
+        d->cd_nlog++;
+        dbg("[BMHD] CD0 command "); dbg_hex(io->io_Command); dbg(" offset "); dbg_hex(io->io_Offset);
+        dbg(" length "); dbg_hex(io->io_Length); dbg("\n");
+    }
+    switch (io->io_Command) {
+    case CMD_READ: case TD_READ64: case NSCMD_TD_READ64: {
+        ULONG hi = io->io_Command == CMD_READ ? 0 : io->io_Actual, lo = io->io_Offset, len = io->io_Length;
+        io->io_Actual = 0;
+        if (!c->present) { err = TDERR_DiskChanged; break; }
+        if (hi >> 11) { err = IOERR_BADADDRESS; break; }
+        ULONG lba = (hi << 21) | (lo >> 11), end = (lo & 2047) + len;
+        if (lba > c->blocks || ((end + 2047) >> 11) > c->blocks - lba) { err = IOERR_BADADDRESS; break; }
+        LONG r = len ? cd_bytes(d, hi, lo, len, io->io_Data) : 0;
+        if (r == -1) err = TDERR_DiskChanged;
+        else if (r) err = TDERR_NotSpecified;
+        else io->io_Actual = len;
+        break;
+    }
+    case CMD_WRITE: case TD_FORMAT: case TD_WRITE64: case TD_FORMAT64:
+    case NSCMD_TD_WRITE64: case NSCMD_TD_FORMAT64:
+        err = TDERR_WriteProt;
+        break;
+    case HD_SCSICMD:
+        err = cd_scsi(d, io);
+        break;
+    case TD_GETGEOMETRY: {
+        struct DriveGeometry *g = io->io_Data;
+        if (io->io_Length < sizeof *g) { err = IOERR_BADLENGTH; break; }
+        if (!c->present) { err = TDERR_DiskChanged; break; }
+        memset(g, 0, sizeof *g);
+        g->dg_SectorSize = 2048;
+        g->dg_TotalSectors = c->blocks;
+        g->dg_Cylinders = c->blocks;
+        g->dg_CylSectors = 1;
+        g->dg_Heads = 1;
+        g->dg_TrackSectors = 1;
+        g->dg_BufMemType = MEMF_PUBLIC;
+        g->dg_DeviceType = DG_CDROM;
+        g->dg_Flags = DGF_REMOVABLE;
+        io->io_Actual = sizeof *g;
+        break;
+    }
+    case TD_PROTSTATUS:   io->io_Actual = 1; break;
+    case TD_CHANGENUM:    io->io_Actual = c->changes; break;
+    case TD_CHANGESTATE:  io->io_Actual = c->present ? 0 : 1; break;
+    case TD_GETDRIVETYPE: io->io_Actual = 1; break;
+    case TD_ADDCHANGEINT:
+        Disable();
+        AddTail(&d->cd_ints, (struct Node *)io);
+        Enable();
+        if (!d->cd_vbl_on) {                             /* the first one: start looking */
+            d->cd_vbl_on = 1;
+            d->cd_seen = c->changes;
+            d->cd_vbl.is_Node.ln_Type = NT_INTERRUPT;
+            d->cd_vbl.is_Node.ln_Pri = -10;
+            d->cd_vbl.is_Node.ln_Name = NAME;
+            d->cd_vbl.is_Data = d;
+            d->cd_vbl.is_Code = cd_vbl_stub;
+            AddIntServer(INTB_VERTB, &d->cd_vbl);
+        }
+        io->io_Flags &= ~IOF_QUICK;                      /* kept until TD_REMCHANGEINT */
+        return;
+    case TD_REMCHANGEINT: {
+        Disable();
+        for (struct Node *n = d->cd_ints.lh_Head; n->ln_Succ; n = n->ln_Succ)
+            if (n == (struct Node *)io || n == (struct Node *)io->io_Data) { Remove(n); break; }
+        Enable();
+        break;
+    }
+    case CMD_UPDATE: case CMD_CLEAR: case TD_MOTOR: case TD_SEEK: case TD_SEEK64:
+    case NSCMD_TD_SEEK64: case TD_REMOVE: case CMD_START: case CMD_STOP: case CMD_FLUSH: case TD_EJECT:
+        io->io_Actual = 0;
+        break;
+    case NSCMD_DEVICEQUERY: {
+        struct NSDeviceQueryResult *q = io->io_Data;
+        if (io->io_Length < 16) { err = IOERR_BADLENGTH; break; }
+        q->DevQueryFormat = 0;
+        q->SizeAvailable = 16;
+        q->DeviceType = NSDEVTYPE_TRACKDISK;
+        q->DeviceSubType = 0;
+        q->SupportedCommands = (UWORD *)cd_cmds;
+        io->io_Actual = 16;
+        break;
+    }
+    default:
+        err = IOERR_NOCMD;
+        break;
+    }
+    io->io_Error = (BYTE)err;
+    if (!(io->io_Flags & IOF_QUICK)) ReplyMsg(io);
+}
+
 static const UWORD cmds[] = {
     CMD_READ, CMD_WRITE, CMD_UPDATE, CMD_CLEAR, TD_MOTOR, TD_SEEK, TD_FORMAT, TD_REMOVE,
     TD_CHANGENUM, TD_CHANGESTATE, TD_PROTSTATUS, TD_GETDRIVETYPE, TD_ADDCHANGEINT, TD_REMCHANGEINT,
@@ -1031,6 +1420,7 @@ void dev_beginio(struct BMHDDev *d, struct IOStdReq *io)
 {
     struct BMUnit *un = io->io_Unit;
     ULONG u = un->num;
+    if (u == BMHD_CD_UNIT) { cd_beginio(d, io); return; }
     volatile struct bmhd_unit *ui = &d->mb->unit_info[u];
     LONG err = 0;
     io->io_Error = 0;

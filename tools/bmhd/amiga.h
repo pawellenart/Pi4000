@@ -102,6 +102,16 @@ _Static_assert(sizeof(struct DriveGeometry) == 32, "DriveGeometry");
 #define TD_SEEK64     26
 #define TD_FORMAT64   27
 #define HD_SCSICMD    28
+#define TD_EJECT      17
+struct SCSICmd { UWORD *scsi_Data; ULONG scsi_Length, scsi_Actual; UBYTE *scsi_Command;
+                 UWORD scsi_CmdLength, scsi_CmdActual; UBYTE scsi_Flags, scsi_Status;
+                 UBYTE *scsi_SenseData; UWORD scsi_SenseLength, scsi_SenseActual; };
+#define SCSIF_AUTOSENSE 2
+#define HFERR_BadStatus 45
+#define TDERR_DiskChanged 29
+#define DG_CDROM      5
+#define DGF_REMOVABLE 1
+_Static_assert(sizeof(struct SCSICmd) == 30, "SCSICmd");
 #define NSCMD_DEVICEQUERY 0x4000
 #define NSCMD_TD_READ64   0xC000
 #define NSCMD_TD_WRITE64  0xC001
@@ -200,6 +210,31 @@ static inline void AddHead(struct List *l, struct Node *n)
     __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr -240(%%a6)\n\tmove.l (%%sp)+,%%a6" : "+r"(a0), "+r"(a1) : [lbase] "a"(a6) : "d0", "d1", "cc", "memory");
 }
 static inline void CacheClearU(void) { (void)LP0(-636, ULONG, SysBase); }
+static inline void Disable(void) { (void)LP0(-120, ULONG, SysBase); }
+static inline void Enable(void)  { (void)LP0(-126, ULONG, SysBase); }
+struct Interrupt { struct Node is_Node; APTR is_Data; void (*is_Code)(void); };
+#define NT_INTERRUPT 2
+#define INTB_VERTB   5
+static inline void AddIntServer(ULONG num, struct Interrupt *i)
+{
+    register ULONG d0 __asm__("d0") = num; register APTR a1 __asm__("a1") = i; APTR a6 = SysBase;
+    __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr -168(%%a6)\n\tmove.l (%%sp)+,%%a6" : "+r"(d0), "+r"(a1) : [lbase] "a"(a6) : "d1", "a0", "cc", "memory");
+}
+static inline void Cause(APTR i)
+{
+    register APTR a1 __asm__("a1") = i; APTR a6 = SysBase;
+    __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr -180(%%a6)\n\tmove.l (%%sp)+,%%a6" : "+r"(a1) : [lbase] "a"(a6) : "d0", "d1", "a0", "cc", "memory");
+}
+static inline void AddTail(APTR l, APTR n)
+{
+    register APTR a0 __asm__("a0") = l; register APTR a1 __asm__("a1") = n; APTR a6 = SysBase;
+    __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr -246(%%a6)\n\tmove.l (%%sp)+,%%a6" : "+r"(a0), "+r"(a1) : [lbase] "a"(a6) : "d0", "d1", "cc", "memory");
+}
+static inline void Remove(struct Node *n)
+{
+    register APTR a1 __asm__("a1") = n; APTR a6 = SysBase;
+    __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr -252(%%a6)\n\tmove.l (%%sp)+,%%a6" : "+r"(a1) : [lbase] "a"(a6) : "d0", "d1", "a0", "cc", "memory");
+}
 #define MEMF_CHIP 2
 
 static inline APTR FindTask(APTR name)

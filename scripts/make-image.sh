@@ -43,6 +43,7 @@ DATA_MB=$(( SIZE_MB - BOOT_MB - 1 ))   # FAT32-Daten-Partition: der Rest
 FW=${FW:-$REPO_ROOT/work/firmware}
 KERNEL=${KERNEL:-$REPO_ROOT/work/build/Emu68-pi3.img}
 KERNEL4=${KERNEL4:-$REPO_ROOT/work/build/Emu68-pi4.img}
+KERNEL500=${KERNEL500:-$REPO_ROOT/work/build/Emu68-pi500.img}   # v1.44: Raspberry Pi 500 (docs/PI500.md)
 INITRAMFS=${INITRAMFS:-$REPO_ROOT/work/build/initramfs}
 
 # Farben
@@ -217,6 +218,19 @@ info "Kopiere Emu68 Kernel..."
 # Der Pi-Bootloader wählt über [pi3]/[pi4] in config.txt den passenden Kernel
 mcopy -i "$P1" "$KERNEL"  ::kernel-pi3.img
 mcopy -i "$P1" "$KERNEL4" ::kernel-pi4.img
+# v1.44: the Raspberry Pi 500 ([pi500] in config.txt), contributed by Paweł
+# Lenart. Its device tree with the "fb" node off, or the firmware sets up no
+# picture (docs/PI500.md).
+if [[ -f "$KERNEL500" && -f "$FW/bcm2712-rpi-500.dtb" ]]; then
+    mcopy -i "$P1" "$KERNEL500" ::kernel-pi500.img
+    DTB500=$(mktemp)
+    cp "$FW/bcm2712-rpi-500.dtb" "$DTB500"
+    fdtput -t s "$DTB500" "$(fdtget -t s "$DTB500" /__symbols__ fb)" status disabled
+    mcopy -i "$P1" "$DTB500" ::bcm2712-rpi-500.dtb
+    rm -f "$DTB500"
+else
+    warn "Pi 500: $KERNEL500 or bcm2712-rpi-500.dtb missing - the image will not start on a Pi 500"
+fi
 info "Kopiere initramfs..."
 mcopy -i "$P1" "$INITRAMFS" ::initramfs
 
@@ -236,7 +250,7 @@ if true; then
         mmd -i "$D" ::pi4000 ::pi4000/daten
     fi
     mmd -i "$D" "$R/amiga" 2>/dev/null || true
-    for subdir in rom adf config hdf hdd splash scr; do
+    for subdir in rom adf config hdf hdd iso splash scr; do
         mmd -i "$D" "$R/amiga/$subdir" 2>/dev/null || true
     done
     # Kurze Hinweise in jedem Ordner (wie bei BMCA)
@@ -246,12 +260,17 @@ if true; then
     printf 'A4000.uae: the Amiga'"'"'s settings (68040, AGA).\r\nYour own WinUAE/Amiberry config can go here under this name.\r\n' > "$TMPI/config.txt"
     printf 'Hard disk images (.hdf)\r\n' > "$TMPI/hdf.txt"
     printf 'Folders the Amiga sees as hard disks: make a folder here.\r\n' > "$TMPI/hdd.txt"
+    printf 'CD images (.iso, .cue with its .bin, .bin) for the CD drive CD0.\r\nF11 -> Drives -> CD0 puts one in. The Amiga needs a CD file system\r\nand a mountlist for it: amiga/hdd/tools/cd-rom has both.\r\n' > "$TMPI/iso.txt"
     printf 'Your own start picture: put start.png or start.jpg here.\r\nIt replaces the built-in picture at the start and is scaled\r\nto the screen (without distortion). Delete it to get the\r\nbuilt-in picture back. 16 megapixels at most.\r\n' > "$TMPI/splash.txt"
     printf 'Screenshots: the Print key saves the HDMI picture here\r\nas ShotNNN.png (without menu and messages).\r\n' > "$TMPI/scr.txt"
-    for subdir in rom adf config hdf hdd splash scr; do
+    for subdir in rom adf config hdf hdd iso splash scr; do
         mcopy -i "$D" "$TMPI/$subdir.txt" "$R/amiga/$subdir/_info.txt" 2>/dev/null || true
     done
     rm -rf "$TMPI"
+    # v1.43: amiga/hdd/tools - installers to double-click on the Amiga:
+    # cd-rom (CD file system + CD0 entry, v1.42) and wifi (network over the
+    # Pi's WLAN, AmiTCP_NG). Not mounted: the user picks [tools] as a DH drive.
+    mcopy -s -i "$D" "$REPO_ROOT/image/hdd/tools" "$R/amiga/hdd/" || die "amiga/hdd/tools"
 
     # AROS (frei, AROS Public License) als Kickstart; eigene ROMs legt der
     # Nutzer selbst in amiga/rom ab. Keine Commodore-ROMs im Image.

@@ -232,7 +232,7 @@ static int name_in(const uint8_t *w, uint32_t n, char *out, int max, int *is_roo
     }
     while (o > 6 && out[o - 1] == '/') o--;
     out[o] = 0;
-    /* no "." or ".." components, and only below rom, adf, hdf, hdd, config */
+    /* no "." or ".." components, and only below rom, adf, hdf, hdd, iso, config, sys, scr */
     for (char *s = out + 6; *s; ) {
         char *e = s;
         while (*e && *e != '/') e++;
@@ -241,14 +241,14 @@ static int name_in(const uint8_t *w, uint32_t n, char *out, int max, int *is_roo
     }
     const char *r = out + 6;
     int ok = 0;
-    static const char *const roots[6] = { "rom", "adf", "hdf", "hdd", "config", "sys" };
-    for (int k = 0; k < 6; k++) {
+    static const char *const roots[8] = { "rom", "adf", "hdf", "hdd", "iso", "config", "sys", "scr" };
+    for (int k = 0; k < 8; k++) {
         const char *a = roots[k];
         int j = 0;
         while (a[j] && (r[j] | 32) == a[j]) j++;
         if (!a[j] && (r[j] == 0 || r[j] == '/')) { ok = 1; for (int q = 0; a[q]; q++) out[6 + q] = a[q]; }
     }
-    return ok ? 0 : -2;                                             /* -2: at the root, not one of the six */
+    return ok ? 0 : -2;                                             /* -2: at the root, not one of the eight */
 }
 static int u16_out(uint8_t *d, const char *s)
 {
@@ -990,7 +990,7 @@ static uint32_t dir_entry(uint8_t *d, uint32_t room, int cls, const char *name, 
     return len;
 }
 
-static const char *const root_names[6] = { "rom", "adf", "hdf", "hdd", "config", "sys" };
+static const char *const root_names[8] = { "rom", "adf", "hdf", "hdd", "iso", "config", "sys", "scr" };
 
 static uint32_t do_query_directory(ctx_t *x)
 {
@@ -1013,7 +1013,7 @@ static uint32_t do_query_directory(ctx_t *x)
         h->nents = 0;
         if (h->kind == 0) {
             lst_t l = { 0, 0, 0 };
-            for (int i = 0; i < 6; i++) {
+            for (int i = 0; i < 8; i++) {
                 char p[16] = "amiga/";
                 strcat(p, root_names[i]);
                 bm_file_t f;

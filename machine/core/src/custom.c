@@ -767,7 +767,8 @@ static inline void cck_step(aga_t *a)
     }
     /* sprite DMA slotovi 0x15..0x34 */
     if (h >= 3 && h <= 9 && (h & 1)) aga_trace_at(a, h, AGA_DMA_REFRESH, REFPTR, 0);
-    if (h >= 0x19 && h < 0x19 + 4 * AGA_MAX_SPRITES) spr_dma_slot(a, h);
+    /* 2W_Amiga: only the even ones - spr_dma_slot returns at once on the odd */
+    if (h >= 0x19 && h < 0x19 + 4 * AGA_MAX_SPRITES && !((h - 0x19) & 1)) spr_dma_slot(a, h);
     /* audio DMA slotovi 0x0D,0x0F,0x11,0x13 */
     if (h >= 0x0D && h <= 0x13 && (h & 1)) aud_dma_slot(a, h);
 }
@@ -797,8 +798,13 @@ void aga_run_cycles(aga_t *a, int cck)
             set_line_length(a);
             start_of_line(a);
         }
-        beam_publish(a);
     }
+    /* 2W_Amiga: published once, at the end of the step. The lock-free reader
+       (aga_glue.c aga_trap_read) counts on from beam_tick, which the loop sets
+       after this returns, so a word published mid-step was ahead of its tick
+       anyway. Per colour clock it was 11% of the core's instructions (a PC
+       callgrind of a Workbench screen) and a store-release each time. */
+    beam_publish(a);
 }
 
 void aga_run_line(aga_t *a)

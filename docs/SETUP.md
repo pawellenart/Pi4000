@@ -16,8 +16,8 @@ project's releases page, or your own build ([BUILDING.md](BUILDING.md)).
 
 ## What you need
 
-- **A Raspberry Pi 3A+, 3B, 3B+, Zero 2 W, 4 or 400.** The Pi 500 is in
-  development and needs an image of its own: [what works](../README.md#raspberry-pi-500).
+- **A Raspberry Pi 3A+, 3B, 3B+, Zero 2 W, 4, 400 or 500.** The Pi 500 is new
+  (since v1.44, experimental): [what works](../README.md#raspberry-pi-500).
 - A microSD card. Everything on it will be erased. 8 GB or more is sensible.
 - An HDMI monitor or TV, a USB keyboard, a USB mouse.
 - For most Amiga software, **your own Kickstart ROM** and Workbench disks.
@@ -224,7 +224,7 @@ first and copy your files back after the first start.
 | Settings are gone after a restart | F11 → Save was missing |
 | The monitor stays black | Use the HDMI socket next to the power on a Pi 4 or 400. Then put `pi4000_hdmi=auto` and `hdmi_group=0` into `config.txt` on PI4000-BOOT |
 | No drive PI4000 on the PC | It appears after the first start in the Pi. Windows may also need a drive letter: Disk Management |
-| A Pi 500 shows nothing | The normal image does not start there. It needs its own: [README](../README.md#raspberry-pi-500) |
+| A Pi 500 shows nothing | Use the HDMI socket next to the power socket. Images before v1.44 do not start on a Pi 500: [README](../README.md#raspberry-pi-500) |
 | Scrolling stutters | HDMI output to `720p` or `1080p`, as above. Some monitors turn 50 Hz into 60 Hz themselves |
 
 **Make a log:** put an empty file `log.txt` into `amiga/sys` on the drive
