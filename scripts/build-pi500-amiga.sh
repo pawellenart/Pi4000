@@ -2,7 +2,8 @@
 # Pi4000: the stage 2 test card for the Raspberry Pi 500 (docs/PI500.md):
 # the real kernel with AROS, log switched on -> work/out/Pi500-amiga-test.img
 #
-# make-image.sh makes the card as for the other Pis, with a data partition;
+# make-image.sh makes the card as for the other Pis, with a data partition of
+# 512 MB (EXFAT_MB=0: without, as in a release: Pi4000 makes it on the first start);
 # then the boot files are replaced by the Pi 500's. Needs the Pi 500 kernel
 # (PI=500 scripts/build-kernel.sh) and the firmware files of scripts/setup.sh.
 
@@ -21,7 +22,7 @@ W=$(mktemp -d); KEEP=
 back() { if [[ -n "$KEEP" ]]; then mv -f "$KEEP" "$REL"; fi; rm -rf "$W"; }
 trap back EXIT
 if [[ -f "$REL" ]]; then mv "$REL" "$REL.keep"; KEEP="$REL.keep"; fi
-EXFAT_MB=512 WITH_LOG=1 KERNEL="$K" KERNEL4="$K" bash "$ROOT/scripts/make-image.sh" > "$W/log" \
+EXFAT_MB="${EXFAT_MB-512}" WITH_LOG=1 KERNEL="$K" KERNEL4="$K" bash "$ROOT/scripts/make-image.sh" > "$W/log" \
     || { cat "$W/log" >&2; exit 1; }
 mv -f "$REL" "$IMG"
 
