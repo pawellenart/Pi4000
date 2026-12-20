@@ -175,6 +175,13 @@ static int out_24(void) { return sink_24 || rate_mode != 0; }
    25:20 na Pi 4), koji bi zaslon na DSI portu držao pokretnim. */
 #define HVS_DISPSTAT1 0x7E400058u
 #define SCAN_MASK     (pi3 ? 0xF003FFFFu : 0xF00FFFFFu)
+#ifdef AGA_PI5                                           /* each channel has a status of its own */
+#include "pi500.h"
+#undef  HVS_DISPSTAT1
+#undef  SCAN_MASK
+#define HVS_DISPSTAT1 PI500_B_LINE
+#define SCAN_MASK     0xFFFFFFFFu
+#endif
 
 /* MAI_CTL (vc4_regs.h) */
 #define M_DLATE   (1u << 15)
@@ -853,14 +860,17 @@ static void edid_log(const uint8_t *e, int nb)
    0x7EF00700 (vc4_hdmi_regs.h: HORZB 0x0c8 / 0x0e8, packet RAM). */
 int aga_hdmi_retime(int ntsc)
 {
-#ifdef AGA_PI5
-    return -2;                          /* stage 4, docs/PI500.md */
-#endif
     int p3 = aga_is_pi3();
     uint32_t pv = p3 ? 0x7E807000u : 0x7E20A000u;
     uint32_t horzb = p3 ? 0x7E9020C8u : 0x7EF007E8u;
     uint32_t pcfg = p3 ? 0x7E9020A0u : 0x7EF007BCu, pstat = p3 ? 0x7E9020A4u : 0x7EF007C4u;
     uint32_t avi = (p3 ? 0x7E902400u : 0x7EF01B00u) + 2u * 0x24u;
+#ifdef AGA_PI5                          /* the same registers in other places */
+    pv = PI500_B_PV_PORT;
+    horzb = PI500_B_CORE + 0xf0u;
+    pcfg = PI500_B_CORE + 0xc4u; pstat = PI500_B_CORE + 0xccu;
+    avi = PI500_B_PACKETS + 2u * 0x24u;
+#endif
     if (!hw) { pi3 = p3; hw = p3 ? &hw_pi3 : &hw_pi4; }
     lock_regs();
     if (!guard_now()) { unlock_regs(); kprintf("[HDMI] 50/60 Hz: no HDMI picture\n"); return -2; }

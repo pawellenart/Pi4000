@@ -61,6 +61,19 @@ struct pi500_screen {                  /* the picture the firmware set up, /chos
 };
 extern struct pi500_screen pi500_screen;
 
+/* The HDMI output as the shared files address devices (0x7e000000 + x is
+   PI500_IO + x): free places in the Pi 4's map, pi500_hdmi_map(). Channel 0 is
+   the port next to the power socket. */
+#define PI500_B_DMA         0x7e010000u
+#define PI500_B_PV          0x7e420000u                   /* pixel valves */
+#define PI500_B_HDMI        0x7e700000u                   /* as from 0x10_7c700000 */
+#define PI500_B_HD          0x7e720000u                   /* MAI, both ports */
+#define PI500_B_PV_PORT     (PI500_B_PV + (uint32_t)pi500_screen.channel * 0x1000u)
+#define PI500_B_PORT        (PI500_B_HDMI + (uint32_t)pi500_screen.channel * 0x5000u)
+#define PI500_B_CORE        (PI500_B_PORT + 0x1400u)
+#define PI500_B_PACKETS     (PI500_B_PORT + 0x3800u)      /* 0x24 for each slot */
+#define PI500_B_LINE        (0x7e400118u + (uint32_t)pi500_screen.channel * 0x40u)
+
 void pi500_tree(void);                 /* right after dt_parse: picture, memory blocks */
 void *pi500_tree_at(void *dtree);      /* where dt_parse can read it */
 void pi500_platform_init(void);        /* the devices' addresses, instead of the Pi 4's maps */

@@ -51,6 +51,8 @@ static void delay_ms(uint32_t ms)
     do __asm__ volatile("isb; mrs %0, CNTPCT_EL0" : "=r"(t)); while (t - t0 < f * ms / 1000u);
 }
 
+#include "pi500_hdmi.h"
+
 /* ---- messages on the screen ---------------------------------------------------- */
 
 #if PI500_BOOT_TEXT
@@ -117,11 +119,12 @@ void pi500_hold(void)
         for (int k = 0; k < 100; k++) { pi500_usb_show(); delay_ms(10); }
     }
 #endif
+    pi500_hdmi_start();
     pi500_led(1);
 }
 #else
 void pi500_putc(char c) { (void)c; }
-void pi500_hold(void) {}
+void pi500_hold(void) { pi500_hdmi_start(); }
 static void text_on(void) {}
 static void text_off(void) {}
 #endif
@@ -322,6 +325,7 @@ void pi500_platform_init(void)
 #endif
     choose_screen();
     pi500_usb_map();
+    pi500_hdmi_map();
     phase = 7;
 
     extern int aga_hdmi_audio_off;
