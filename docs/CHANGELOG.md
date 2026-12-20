@@ -5,6 +5,7 @@ Newest version at the top. Each section can be copied as it is into the text of 
 ## Not released yet
 
 - **Raspberry Pi 500:** tested on the machine: half an hour of sound without dropouts, switching PAL/NTSC in the menu, making hard disk files, and the first start from a new card ([PI500.md](PI500.md)). The separate test card (`pi500-amiga`) now holds only the boot partition, like the normal image. The QEMU test also shows the welcome window.
+- **Raspberry Pi 500, `config.txt`:** `core_freq=250` is now set only for the Pi 3, Zero 2 W and Pi 4, as before for them. In v1.44 it stood above the model sections and so also reached the Pi 500, which had only been tested without it.
 
 ## v1.44
 

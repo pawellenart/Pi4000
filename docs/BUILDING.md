@@ -15,9 +15,8 @@ are on the project's releases page.
 - [The Amiga driver (bmhd)](#the-amiga-driver-bmhd)
 - [If something fails](#if-something-fails)
 
-**Boards:** the build makes two kernels, one for the Pi 3A+, 3B, 3B+ and
-Zero 2 W, one for the Pi 4 and 400. The Pi 500 is **in development**, with a kernel of its own: see
-[PI500.md](PI500.md).
+**Boards:** the build makes three kernels, one for the Pi 3A+, 3B, 3B+ and
+Zero 2 W, one for the Pi 4 and 400, one for the Pi 500 ([PI500.md](PI500.md)).
 
 ## On Windows (WSL)
 
