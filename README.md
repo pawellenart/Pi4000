@@ -44,6 +44,8 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
 
 - Runs on **Raspberry Pi 3A+, 3B, 3B+, Zero 2 W, 4 and 400** (the image picks
   the right kernel by itself)
+- **Raspberry Pi 500: in development.** Picture, sound, keyboard, mouse and SD card
+  work, network and Bluetooth do not yet: [what works](#raspberry-pi-500)
 - Settings in `amiga/config/A4000.uae` in WinUAE/Amiberry format
 - Kickstart from `amiga/rom` (`kick13.rom`, `kick20.rom`, `kick31.rom` …),
   also recognised by its contents
@@ -105,7 +107,7 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
 |---|---|
 | [Setting up and running](docs/SETUP.md) | Writing the card, Kickstart, floppies, hard disks, Workbench, troubleshooting |
 | [Building](docs/BUILDING.md) | Making the image yourself, on Windows (WSL) or Linux |
-| [Raspberry Pi 500](docs/PI500.md) | Requirements and progress; **not supported yet** |
+| [Raspberry Pi 500](docs/PI500.md) | What works, how to build and test it, technical notes; **in development** |
 | [Known issues](KNOWN_ISSUES.md) | What does not work, or only partly |
 
 ## Quick start
@@ -271,7 +273,41 @@ default applies.
 - **Raspberry Pi 4 / 400** – their own kernel (chosen automatically): SD card,
   USB keyboard and mouse, Bluetooth controllers, WLAN, HDMI sound and USB sound
   cards; USB gamepads and USB sticks are not tested there yet
-- **Raspberry Pi 500** – not supported yet, see [docs/PI500.md](docs/PI500.md)
+- **Raspberry Pi 500** – in development, with a kernel and a card image of its own,
+  see below
+
+### Raspberry Pi 500
+
+Developed and tested on a Raspberry Pi 500 with 8 GB. The aim is to match the Pi 4 and
+400; there are no extra features. Its version number ends in `-500` (F11 shows
+`v1.38-500`).
+
+| | State on the Pi 500 |
+|---|---|
+| Start, all four cores, SD card, settings, Kickstart ROMs, floppies | Works |
+| HDMI picture, 1080p | Works |
+| PAL at 50 Hz, smooth scrolling | Works; switching PAL/NTSC in the menu is not tested yet |
+| HDMI sound | Works (48 kHz stereo); a long run is not tested yet |
+| Built-in keyboard, USB mouse, menus | Works |
+| USB hubs, USB sound cards | Built in, not tested yet |
+| RTG (Picasso96) | Not tested yet; 8-bit modes are still missing |
+| HDMI output (720p, 1080p …) in the menu | No effect: the Pi 500's firmware chooses the resolution |
+| WLAN, Bluetooth, CRT effects | Not yet |
+| Headphone jack | The Pi 500 has none: sound goes to HDMI |
+
+Tried so far: AROS, Kickstart 3.1 (A4000), SysInfo and Pinball Dreams.
+
+The normal image and the releases **do not start on a Pi 500**. Its card is built
+separately, from PowerShell in the source folder:
+
+```powershell
+wsl -d Ubuntu -- bash scripts/wsl-build.sh pi500-amiga
+```
+
+Write the result, `work/out/Pi500-amiga-test.img`, to an SD card. It is a test image: its
+data partition has only 512 MB, whatever the card's size, and the diagnostic log is
+switched on. Connect the monitor to the HDMI port next to the power socket.
+Progress, open points and technical notes: [docs/PI500.md](docs/PI500.md).
 
 ## Status
 
