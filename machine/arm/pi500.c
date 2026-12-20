@@ -327,9 +327,6 @@ void pi500_platform_init(void)
     pi500_usb_map();
     pi500_hdmi_map();
     phase = 7;
-
-    extern int aga_hdmi_audio_off;
-    aga_hdmi_audio_off = 1;                         /* stage 4, docs/PI500.md */
 }
 
 void pi500_screen_map(void)

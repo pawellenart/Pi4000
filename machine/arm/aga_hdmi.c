@@ -316,6 +316,9 @@ static inline void unlock_regs(void) { __atomic_store_n(&reg_lock, 0, __ATOMIC_R
 
 static inline uint64_t cntvct(void) { uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v; }
 static inline uint64_t cntfrq(void) { uint64_t v; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(v)); return v; }
+#ifdef AGA_PI5
+#include "pi500_sound.h"                               /* its registers and its DMA */
+#endif
 
 /* ---- IEC958 subframeovi -------------------------------------------------------
    Jedna little-endian riječ po kanalu, lijevi prvi: bitovi 3:0 preambula (8 za
@@ -607,6 +610,11 @@ static int start_dma(void)
 {
     int c = dma_ch;
     volatile uint32_t *cb = ring + 2 * RING_MAX;         /* jedan blok: ring, pa on sam, na bilo kojem rateu */
+#ifdef AGA_PI5
+    if (!dma_free(c)) return 0;
+    pi500_dma_start(c, cb, ring_bus, ring_frames * 8);
+    return 1;
+#endif
     cb[0] = LE32(TI_PERMAP(hw->dreq) | TI_DEST_DREQ | TI_SRC_INC | TI_WAIT_RESP);
     cb[1] = LE32(ring_bus);
     cb[2] = LE32(hw->mai_data);
@@ -652,6 +660,10 @@ static void dma_stop(void)
 {
     int c = dma_ch;
     if (c < 0 || rd(DMA_CB(c)) != cb_bus) return;
+#ifdef AGA_PI5
+    pi500_dma_reset(c);
+    return;
+#endif
     wr(DMA_CS(c), 0);                                    /* pauziraj, pa zaboravi blok */
     uint64_t end = cntvct() + cntfrq() / 20000;
     while ((rd(DMA_CS(c)) & CS_WAIT_WR) && cntvct() < end) ;
@@ -929,6 +941,9 @@ void aga_hdmi_boot(uint8_t *fb_va, uintptr_t fb_phys)
     ahi_report(0);                       /* "shvaćeno": aga-hdmi.audio traži ga prije nego zatraži ring */
     pi3 = aga_is_pi3();
     hw = pi3 ? &hw_pi3 : &hw_pi4;
+#ifdef AGA_PI5
+    hw = pi500_hdmi_hw();
+#endif
     _Static_assert(RING_MAX * 8 + 32 <= AGA_HDMI_AUDIO_SIZE, "the ring and its control block fit AGA_HDMI_AUDIO_OFF's room");
     _Static_assert(AGA_D_HDMI_MAI_ERRS == 499 && AGA_D_HDMI_SCAN_MOVES == 501, "agastat names these by index");
     {   /* vidi bilješku o ringu iznad - v1.16: Pi 4 jednako, 21 ms leada imao je ispade zvuka u igrama (2026-12-10) */
@@ -941,6 +956,10 @@ void aga_hdmi_boot(uint8_t *fb_va, uintptr_t fb_phys)
     ring = (volatile uint32_t *)(fb_va + AGA_HDMI_AUDIO_OFF);
     ring_bus = 0xC0000000u | (uint32_t)(fb_phys + AGA_HDMI_AUDIO_OFF);
     cb_bus = ring_bus + RING_MAX * 8;                    /* mjesto control bloka na svakom rateu */
+#ifdef AGA_PI5                                           /* the DMA sees memory where the ARM sees it */
+    ring_bus = (uint32_t)(fb_phys + AGA_HDMI_AUDIO_OFF);
+    cb_bus = (ring_bus + RING_MAX * 8) >> 5;
+#endif
 
     /* Što zaslon prihvaća (aga_edid.h): njegov EDID, koji daje samo mailbox -
        sada samo moj, pri bootu. Blok 0, pa ekstenzije koje najavljuje (najviše

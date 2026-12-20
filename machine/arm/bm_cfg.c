@@ -112,7 +112,11 @@ static void cpu_speed_apply(void)
     extern volatile uint32_t frf_cpu_ips;
     __atomic_store_n(&frf_cpu_ips, cpu_speeds[cpu_speed_i].ips, __ATOMIC_RELEASE);
 }
+#ifdef AGA_PI5                  /* the Pi 500 has no jack: HDMI from the start, "jack" in the ini too */
+static int    audio_jack = 0;
+#else
 static int    audio_jack = 1;   /* sound on the headphone jack (else HDMI) */
+#endif
 static volatile int audio_usb;  /* v1.22: sound on a USB sound device (Pi 4/400) - when one is there */
 static int    nfloppy = 4, nfloppy_boot = 4;   /* nr_floppies: drives connected */
 static int    hd_changed;       /* DH0-DH3 edited: takes effect at the next start */
@@ -764,6 +768,9 @@ static void card_load(void)
         if (c[0]) pause_on = !(ieq(c, "off") || ieq(c, "0") || ieq(c, "false"));
         kv_get(ini_text, "audio", c, sizeof c);
         if (c[0]) { audio_usb = ieq(c, "usb"); audio_jack = !ieq(c, "hdmi") && !audio_usb; }
+#ifdef AGA_PI5
+        audio_jack = 0;
+#endif
         {   static const char *const k[7] = { "pad_fire", "pad_fire2", "pad_up", "pad_auto", "pad_rate", "pad_port", "kb_auto" };
             volatile int *v[7] = { &bm_pad_fire, &bm_pad_fire2, &bm_pad_up, &bm_pad_auto, &bm_pad_rate, &bm_pad_port1, &bm_kb_auto };
             for (int i = 0; i < 7; i++) {
@@ -1754,6 +1761,10 @@ int  bm_osd_audio_out(void) { return bm_osd_audio_usb() ? 2 : audio_jack ? 1 : 0
 void bm_osd_audio_out_set(int v)
 {
     extern void aga_pwm_select(int jack);
+#ifdef AGA_PI5                  /* the menu's step over the jack goes to the other output */
+    extern volatile int aga_usb_audio_present;
+    if (v == 1) v = aga_usb_audio_present && !bm_osd_audio_usb() ? 2 : 0;
+#endif
     audio_usb = v == 2;
     audio_jack = v == 1;
     aga_pwm_select(audio_jack);
