@@ -286,7 +286,7 @@ Developed and tested on a Raspberry Pi 500 with 8 GB. The aim is to match the Pi
 |---|---|
 | Start, all four cores, SD card, settings, Kickstart ROMs, floppies | Works |
 | HDMI picture, 1080p | Works |
-| PAL at 50 Hz, smooth scrolling | Works; switching PAL/NTSC in the menu is not tested yet |
+| PAL at 50 Hz, smooth scrolling | Works, also switching PAL/NTSC in the menu |
 | HDMI sound | Works (48 kHz stereo); a long run is not tested yet |
 | Built-in keyboard, USB mouse, menus | Works |
 | USB hubs, USB sound cards | Built in, not tested yet |
