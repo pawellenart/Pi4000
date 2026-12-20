@@ -352,7 +352,7 @@ Kickstart 3.1 start.
 
 Special thanks to **nobody** from the [English Amiga Board](https://eab.abime.net/)
 for the [faster chipset core](docs/CHIPSET-SPEED-NOTES.md), the
-[faster sprites](docs/SPRITE-SPEED-NOTES.md) and the
+[faster sprites](docs/SPRITE-SPEED-NOTES.md) ([sprite copies](docs/SPRITE-COPY-SPEED-NOTES.md)) and the
 [Pi Zero 2 W work](docs/ZERO2W-COMPOSITE-USB-AUDIO.md): composite TV output,
 USB sound and PC gameport sticks.
 

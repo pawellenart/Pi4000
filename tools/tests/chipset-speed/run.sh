@@ -3,6 +3,9 @@
 #   run.sh [REF_COMMIT] [SEEDS]   (defaults: 8a2b5e7 = v1.38, before the speed-ups; 5000)
 # replay.c: a chip RAM dump of a real game run on the core (dump format in
 # docs/SPRITE-SPEED-NOTES.md).
+# check_dumps.sh: replays chip RAM dumps with two builds and compares the
+# frames; cgcount.sh: callgrind instructions per frame for one dump
+# (docs/SPRITE-COPY-SPEED-NOTES.md).
 # fuzz.c: random screens (resolutions, HAM, DPF, EHB, sprites, copper), one
 # hash per seed over 4 frames + CLXDAT - the two cores must agree on every one.
 # bench.c: five scenes, microseconds a frame and a picture hash.

@@ -7,6 +7,11 @@ Newest version at the top. Each section can be copied as it is into the text of 
 - **Raspberry Pi 500:** tested on the machine: half an hour of sound without dropouts, switching PAL/NTSC in the menu, making hard disk files, and the first start from a new card ([PI500.md](PI500.md)). The separate test card (`pi500-amiga`) now holds only the boot partition, like the normal image. The QEMU test also shows the welcome window.
 - **Raspberry Pi 500, `config.txt`:** `core_freq=250` is now set only for the Pi 3, Zero 2 W and Pi 4, as before for them. In v1.44 it stood above the model sections and so also reached the Pi 500, which had only been tested without it.
 
+## v1.45
+
+- **Faster sprite copies** (contributed by **nobody**, notes in [docs/SPRITE-COPY-SPEED-NOTES.md](SPRITE-COPY-SPEED-NOTES.md)): a lores sprite copy the copper places along the line visits only its opaque pixels, whole groups of eight written at once, and the sprite-over-playfield loop tests one count instead of four bounds. Jim Power's title needs 12.7 % less chipset work and runs at 50 frames a second on a Pi Zero 2 W at about 1300 MHz, where it needed 1375 MHz and got hot before. Checked with 15,000 random screens against the core before the patch, 20 real chip RAM dumps and the State of the Art test bench: the same pixels.
+- **Screenshots on large RTG screens** (issue #16): Print gave "Screenshot: error" or "no picture" on a 1920x1080 Picasso96 screen. The PNG was built in memory as a whole next to a full copy of the picture – about 12 MB, more than the kernel had free. The PNG now goes to the card in 256 KB pieces, and an RTG screen too big to copy is read line by line while it is written. The log now says `[SHOT] … gespeichert` or `[SHOT] kein Bild (n)`.
+
 ## v1.44
 
 - **Right Ctrl as the right Amiga key** (F11 → System → Right Ctrl: Ctrl / Right Amiga): for keyboards without a right Windows key, such as the Pi 400's – many programs have their shortcuts on Right-Amiga. Off by default; saved in `bm-amiga.ini` as `rctrl=amiga` / `rctrl=ctrl`. The left Ctrl stays Ctrl (the A4000's own keyboard has only one Ctrl key). With it on, **Ctrl + left Windows + right Ctrl** is the Amiga reset as well. A key released after the setting changed is released where it was pressed (no key left held). In the help page Keys too.

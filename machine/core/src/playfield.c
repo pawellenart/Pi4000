@@ -1280,7 +1280,18 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
                            too: inside the decoded range, both output pixels
                            here, four equal sprite bytes. The colour is looked
                            up again only when the playfield index changes. */
-                        for (;;) {
+                        /* 2W_Amiga: the four bounds tests made one count:
+                           steps k after this pair go on while hx + 2k + 1 <
+                           p1, n + k < nhi, n + 1 >= nlo, 2(hires + 2k) + 3 <
+                           sprlen - all linear in k */
+                        int kmax = p1 - hx - 2 < 0 ? 0 : (p1 - hx - 2) >> 1;
+                        int kq = nhi - n - 1;
+                        if (kq < kmax) kmax = kq < 0 ? 0 : kq;
+                        if (n + 1 < nlo) kmax = 0;
+                        kq = sprlen - 4 - (hires << 1);
+                        kq = kq < 0 ? 0 : kq >> 2;
+                        if (kq < kmax) kmax = kq;
+                        for (int k = 0;;) {
                             uint8_t sv = (uint8_t)s4;
                             uint32_t c = col;
                             if (sv) {
@@ -1290,7 +1301,7 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
                             }
                             out[hx] = c; out[hx + 1] = c;
                             hx += 2; hires += 2; n++;
-                            if (hx + 1 >= p1 || n < nlo || n >= nhi || (hires << 1) + 3 >= sprlen) break;
+                            if (++k > kmax) break;
                             memcpy(&s4, spr + (hires << 1), 4);
                             if (s4 != (uint32_t)(s4 & 0xFF) * 0x01010101u) break;
                             unsigned v = (unsigned)(io[n + b1] | ie[n + b2]) & 255;

@@ -5509,6 +5509,33 @@ int aga_shot_ready(void)
     return osd_render_n - shot_n0 >= 3u || t - shot_t0 > f * 3u / 10u;
 }
 void aga_shot_release(void) { __atomic_store_n(&osd_shot_hold, 0, __ATOMIC_RELEASE); }
+/* one line of Picasso96's screen as RGB (3 bytes a pixel) */
+static void shot_rtg_line(volatile struct bmhd_rtg *r, uint32_t y, uint8_t *q)
+{
+    uint32_t w = r->width, bpr = r->bpr, fmt = r->format;
+    const uint8_t *p = (const uint8_t *)(uintptr_t)r->addr + y * bpr;
+    volatile struct bmhd_shared *pg = (volatile struct bmhd_shared *)((uintptr_t)r - __builtin_offsetof(struct bmhd_shared, rtg));
+    for (uint32_t x = 0; x < w; x++, q += 3) {
+        uint32_t R, G, B;
+        if (fmt == 6) { R = p[4 * x + 1]; G = p[4 * x + 2]; B = p[4 * x + 3]; }
+        else if (fmt == 4 || fmt == 5) {
+            uint32_t v = p[2 * x] | ((uint32_t)p[2 * x + 1] << 8);
+            if (fmt == 4) { R = (v >> 11) << 3; G = ((v >> 5) & 63) << 2; B = (v & 31) << 3; }
+            else          { R = ((v >> 10) & 31) << 3; G = ((v >> 5) & 31) << 3; B = (v & 31) << 3; }
+        } else { uint32_t c = pg->clut[p[x]]; R = (c >> 16) & 255; G = (c >> 8) & 255; B = c & 255; }
+        q[0] = (uint8_t)R; q[1] = (uint8_t)G; q[2] = (uint8_t)B;
+    }
+}
+/* v1.45 (issue #16): an RTG screen too big to copy whole (1920x1080 = 6 MB:
+   the kernel's memory had no room for it next to the PNG) is read line by
+   line while the PNG is written. 1 = a line came, 0 = no RTG screen now */
+int aga_shot_rtg_line(int y, uint8_t *q)
+{
+    volatile struct bmhd_rtg *r = bm_hd_rtg();
+    if (!r || !rtg_shown || y < 0 || (uint32_t)y >= r->height) return 0;
+    shot_rtg_line(r, (uint32_t)y, q);
+    return 1;
+}
 int aga_shot_grab(uint8_t **out, int *ow, int *oh)
 {
     extern void *tlsf;
@@ -5516,27 +5543,13 @@ int aga_shot_grab(uint8_t **out, int *ow, int *oh)
     if (rtg_shown) {
         volatile struct bmhd_rtg *r = bm_hd_rtg();
         if (!r) return -1;
-        uint32_t w = r->width, h = r->height, bpr = r->bpr, fmt = r->format;
-        const uint8_t *src = (const uint8_t *)(uintptr_t)r->addr;
+        uint32_t w = r->width, h = r->height;
         if (!w || !h || w > 4096 || h > 4096) return -1;
+        *ow = (int)w; *oh = (int)h;
         uint8_t *d = tlsf_malloc(tlsf, w * h * 3u);
-        if (!d) return -2;
-        volatile struct bmhd_shared *pg = (volatile struct bmhd_shared *)((uintptr_t)r - __builtin_offsetof(struct bmhd_shared, rtg));
-        for (uint32_t y = 0; y < h; y++) {
-            const uint8_t *p = src + y * bpr;
-            uint8_t *q = d + y * w * 3u;
-            for (uint32_t x = 0; x < w; x++, q += 3) {
-                uint32_t R, G, B;
-                if (fmt == 6) { R = p[4 * x + 1]; G = p[4 * x + 2]; B = p[4 * x + 3]; }
-                else if (fmt == 4 || fmt == 5) {
-                    uint32_t v = p[2 * x] | ((uint32_t)p[2 * x + 1] << 8);
-                    if (fmt == 4) { R = (v >> 11) << 3; G = ((v >> 5) & 63) << 2; B = (v & 31) << 3; }
-                    else          { R = ((v >> 10) & 31) << 3; G = ((v >> 5) & 31) << 3; B = (v & 31) << 3; }
-                } else { uint32_t c = pg->clut[p[x]]; R = (c >> 16) & 255; G = (c >> 8) & 255; B = c & 255; }
-                q[0] = (uint8_t)R; q[1] = (uint8_t)G; q[2] = (uint8_t)B;
-            }
-        }
-        *out = d; *ow = (int)w; *oh = (int)h;
+        if (!d) { *out = 0; return 1; }           /* too big: line by line (aga_shot_rtg_line) */
+        for (uint32_t y = 0; y < h; y++) shot_rtg_line(r, y, d + y * w * 3u);
+        *out = d;
         return 0;
     }
     if (!video_ok) return -1;
