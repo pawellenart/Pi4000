@@ -14,7 +14,7 @@ if [ ! -f "$m/musashi/m68kops.c" ]; then (cd "$m/musashi" && gcc -o m68kmake m68
 (cd "$top/tools/bmhd" && ./build.sh >/dev/null 2>&1)
 sed 's/^\(\s*\)\. = 0;/\1. = 0x100000;/' "$top/tools/bmhd/bmhd.ld" > "$w/bench.ld"
 b=$top/tools/bmhd/build
-m68k-linux-gnu-ld -q -T "$w/bench.ld" -o "$w/bmhd.elf" "$b/stubs.o" "$b/bmhd.o" "$b/rtg_stubs.o" "$b/rtg.o" "$b/net_stubs.o" "$b/net.o" 2>/dev/null
+m68k-linux-gnu-ld -q -T "$w/bench.ld" -o "$w/bmhd.elf" "$b/stubs.o" "$b/bmhd.o" "$b/rtg_stubs.o" "$b/rtg.o" "$b/net_stubs.o" "$b/net.o" "$b/odfs.o" 2>/dev/null
 m68k-linux-gnu-objcopy -O binary "$w/bmhd.elf" "$w/bmhd.bin"
 m68k-linux-gnu-nm "$w/bmhd.elf" > "$w/bmhd.sym"
 python3 "$here/mkdiscs.py" "$w/discs" >/dev/null
@@ -30,7 +30,7 @@ mcopy -i "$w/p.img" "$w/discs/Mixed/data.bin" "$w/discs/Mixed/audio.bin" "$w/dis
 dd if="$w/p.img" of="$w/sd.img" bs=1M seek=1 conv=notrunc status=none
 sed 's/__asm__ volatile(/ASMSTUB(/' "$top/machine/arm/bm_cd.c" > "$w/bm_cd_host.c"
 M=$m/musashi
-gcc -O1 -g -w -DBM_FAT_HOST_TEST -DASMSTUB\(...\)='((void)0)' -DM68K_ILLG_HAS_CALLBACK=M68K_OPT_ON \
+gcc -O1 -g -w -DODFS_FILE="\"$top/image/hdd/tools/cd-rom/L/ODFileSystem020\"" -DBM_FAT_HOST_TEST -DASMSTUB\(...\)='((void)0)' -DM68K_ILLG_HAS_CALLBACK=M68K_OPT_ON \
     -I"$M" -I"$here/../stub" -I"$top/machine/arm" -o "$w/cd_bench" \
     "$here/cd_bench.c" "$w/bm_cd_host.c" "$here/../sd_file.c" "$top/machine/arm/bm_fat.c" \
     "$M/m68kcpu.c" "$M/m68kops.c" "$M/m68kdasm.c" "$M/softfloat/softfloat.c" -lm

@@ -17,6 +17,33 @@ browsers, FTP, mail, IRC, NTP, `ping`. It cannot be reached from outside
 on the Amiga is not reachable from the PC. The Pi's own services – the
 file page, the network share – keep working at the Pi's own address.
 
+## Own address in the home network (v1.47)
+
+F11 → WLAN → **Amiga in network**:
+
+| | |
+|---|---|
+| **Behind the Pi** (default) | as above: `10.0.2.15`, Pi4000 is the router |
+| **Own address** | the Amiga is a machine of its own in the home network, like a real Amiga with a network card: your router gives it an address (`192.168.x.x`), shown in the menu as e.g. `Own 192.168.1.77` |
+
+With its own address the PC and other machines reach the Amiga: ApolloExplorer,
+FTP or web servers on the Amiga, network games, and broadcasts and multicasts
+(printer and share discovery) get through in both directions.
+
+- Save the setting, then restart the Amiga (or its network), so its stack
+  asks the router for the new address. The stack must use DHCP
+  (`configure=dhcp`, as the installer sets it up) – or a fixed address of your
+  home network with your router as gateway and name server.
+- A WLAN device may only send with its own hardware address, so the Amiga's
+  frames go out with the Pi's; the router tells the two apart by the address
+  inside DHCP and gives each its own lease. Most routers do; if yours gives
+  the Amiga nothing, switch back to "Behind the Pi".
+- In this mode the Amiga cannot reach the Pi's own file page and share (it can
+  everything else). IPv6 is not passed on.
+
+Behind the Pi, connections from the Amiga keep their source port if it is
+below 1024 (v1.47): printers that take LPD jobs only from such ports work.
+
 ## First: WLAN
 
 F11 → WLAN → pick the network, enter the password. The status must say

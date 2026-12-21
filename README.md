@@ -87,7 +87,9 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
 - **Network for the Amiga** (v1.43): a network card **`uaenet.device`** (SANA-II,
   same name as in WinUAE) that goes out through the Pi's WLAN – Pi4000 is the
   router (DHCP, Amiga 10.0.2.15, like WinUAE's slirp). Web, FTP, mail, IRC,
-  `ping` from the Amiga. The folder `amiga/hdd/tools/wifi` has an installer to
+  `ping` from the Amiga. Since v1.47 the Amiga can also get its **own address
+  in the home network** (F11 → WLAN → Amiga in network), so the PC, other
+  Amigas and network games reach it. The folder `amiga/hdd/tools/wifi` has an installer to
   double-click: on OS 3.2 it sets up Roadshow, on OS 3.1/3.9 it installs the
   free TCP/IP stack AmiTCP_NG; see [docs/NETWORK.md](docs/NETWORK.md)
 - RTG (Picasso96) with the built-in graphics card **uaegfx** (like WinUAE):

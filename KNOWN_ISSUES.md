@@ -8,7 +8,7 @@
   FAT/exFAT does not store protection bits, comments and dates; the date of new
   files comes from the Amiga's clock. AmigaOS cannot open files over 4 GB in a
   folder (as an `.hdf` it works).
-- **Hard disk files of 1 GiB or more, formatted up to v1.45:** Kickstart 3.1 uses
+- **Hard disk files of 1 GiB or more, formatted up to v1.48:** Kickstart 3.1 uses
   only part of them (a 2000 MB disk: 1023 MB). They stay as they are. For the
   full size make a new disk (F11 → Drives) and copy the files over.
 - **Sound over the headphone jack:** only on the Pi 3.
@@ -29,9 +29,11 @@
   discovery is switched on there (private network); otherwise type
   `\\PI4000\amiga` straight into the address bar.
 - **Network for the Amiga (since v1.43, new):** `uaenet.device` goes out only
-  through the Pi's WLAN (no cable network). The Amiga sits behind Pi4000's
-  router: it cannot be reached from outside (no servers on the Amiga for the
-  PC), no IPv6. Tested on the bench, not yet on many stacks and programs.
+  through the Pi's WLAN (no cable network), no IPv6. Behind the Pi (the
+  default) the Amiga cannot be reached from outside; with "own address" (v1.47,
+  new) it can, but it then cannot reach the Pi's own file page and share, and a
+  few routers may refuse a second address behind one WLAN device. Tested on the
+  bench, not yet on many stacks and programs.
 - **USB sound card (since v1.22):** only on Pi 4/400, only USB Audio Class 1
   devices (most USB sticks and small sound cards) with 16 bit stereo and 48 or
   44.1 kHz. The card must be plugged in at the start or is found within two

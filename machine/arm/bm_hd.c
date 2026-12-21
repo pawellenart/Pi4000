@@ -277,6 +277,8 @@ const char *bm_hd_unit_file(int u)
 
 /* ---- the page ----------------------------------------------------------- */
 
+volatile int bm_cd_auto;                 /* v1.47: bm-amiga.ini cd0auto=on (bm_cfg.c, F11 Drives) */
+
 uint32_t bm_hd_map(uint32_t map_base, uint32_t off)
 {
     uint32_t size = (sizeof(struct bmhd_shared) + 4095u) & ~4095u;
@@ -297,6 +299,8 @@ uint32_t bm_hd_map(uint32_t map_base, uint32_t off)
         memcpy((void *)&s->unit_info[i], &units[i].info, sizeof units[i].info);
     s->state = BMHD_IDLE;
     bm_cd_attach(&s->cd);                /* v1.42 */
+    {   extern volatile int bm_cd_auto;    /* v1.47: the driver mounts CD0 itself */
+        s->reserved[0] = bm_cd_auto ? BMHD_OPT_CD0 : 0u; }
     bm_anet_attach(&s->net);             /* v1.43 */
     {   /* RTG: the card memory Emu68 set aside (vc4-mem), for uaegfx.card */
         extern uintptr_t vid_base;
@@ -757,6 +761,8 @@ void bm_hd_service(void)
 {
     volatile struct bmhd_shared *s = __atomic_load_n(&page, __ATOMIC_ACQUIRE);
     if (!s) return;
+    {   uint32_t o = bm_cd_auto ? BMHD_OPT_CD0 : 0u;   /* v1.47: a menu change, for the next Amiga start */
+        if (s->reserved[0] != o) s->reserved[0] = o; }
     if (s->state != BMHD_REQ) { bm_cd_poll(); return; }   /* v1.42: a disc change, between requests */
     __asm__ volatile("dmb ish" ::: "memory");
     s->state = BMHD_BUSY;

@@ -8,6 +8,10 @@ im Menue eingelegt: F11 -> Laufwerke -> CD0.
 Damit der Amiga die CD lesen kann, braucht er einmalig ein CD-Dateisystem
 und einen Eintrag CD0. Beides ist in diesem Ordner.
 
+AM EINFACHSTEN (ab Pi4000 v1.48): F11 -> Laufwerke -> CD0 automatisch -> An,
+dann Speichern. Pi4000 meldet CD0 dann bei jedem Start selbst an - nichts
+zu installieren, auch von jeder Boot- oder Install-Diskette aus.
+
 SO GEHT'S
 ---------
 1. Den Ordner "tools" als Laufwerk einbinden: F11 -> Laufwerke -> DH1
@@ -30,6 +34,20 @@ Ein vorhandenes CD0 in DEVS:DOSDrivers vorher sichern oder loeschen
 "mount". Wichtig im Eintrag: Device = bmhd.device, Unit = 4.
 Mit dem eigenen CDFileSystem von OS 3.9 geht es auch: in dessen CD0 nur
 Device und Unit aendern.
+
+NEUINSTALLATION VON CD (von der Install-Diskette)
+-------------------------------------------------
+Am einfachsten: "CD0 automatisch" einschalten (oben). Sonst:
+Auf einem frischen System CD-ROM-Install nicht starten: es wuerde auf die
+Install-Diskette schreiben. Stattdessen CD0 nur fuer diese Sitzung
+anmelden - dabei wird nirgends etwas geschrieben:
+1. F11 -> Laufwerke -> DH1 (oder ein freies DH) -> [tools], dann Speichern.
+2. Von der Install-Diskette starten und eine Shell oeffnen.
+3. Eintippen:
+     Assign L: tools:cd-rom/L ADD
+     Mount tools:cd-rom/DOSDrivers/CD0
+4. CD-Image einlegen: F11 -> Laufwerke -> CD0. Dann wie gewohnt installieren.
+Nach der Installation CD-ROM-Install einmal im neuen System starten.
 
 INHALT
 ------

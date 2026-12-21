@@ -12,6 +12,16 @@
  * client cannot bridge a second Ethernet address into the home network,
  * so the Amiga reaches out, but nothing reaches in uninvited - as in WinUAE.
  *
+ * v1.47, amiganet=lan ("own address in the home network", issue #17): the
+ * Amiga is a machine of its own in the home network, as a real Amiga with a
+ * network card. A WLAN client may only send with its own Ethernet address,
+ * so its frames go out with the Pi's (in the frame and in ARP), and what
+ * comes in for the Amiga's address is handed on with the Amiga's again. Its
+ * DHCP goes to the home router as it is (with the "answer by broadcast"
+ * flag, as relayd does): the Amiga gets its own address there, its own
+ * lease (the router tells it from the Pi by the hardware address inside
+ * DHCP). Broadcasts and multicasts (discovery, games) reach both.
+ *
  * Runs on core 2, inside the lwIP loop of bm_net.c (NO_SYS).
  *
  * SPDX-License-Identifier: MIT
@@ -40,6 +50,13 @@ static const uint8_t bcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 static volatile struct bmhd_net *ring;
 static uint8_t guest_mac[6];
 static uint32_t guest_ip = GUEST_IP;
+volatile int bm_anet_lan;             /* bm-amiga.ini amiganet=lan (bm_cfg.c, F11 WLAN) */
+static int lan_mode;                  /* the mode in use: a change starts it afresh */
+static uint32_t lan_ip;               /* lan: the Amiga's address in the home network, 0 = none yet */
+int bm_wlan_tx(const uint8_t *eth, uint32_t len);
+const uint8_t *bm_wlan_mac(void);
+/* F11: the Amiga's address in the home network, 0 = none (or not that mode) */
+uint32_t bm_anet_lan_ip(void) { return lan_mode ? lan_ip : 0; }
 
 uint32_t bm_wlan_ms(void);
 struct netif *bm_net_nif(void);       /* bm_net.c: the WLAN, when it has an address */
@@ -162,6 +179,18 @@ static uint32_t nat_life(const struct nat *e)
     return 30000u;
 }
 
+/* v1.47: ports below 1024 stay as the Amiga chose them (LPD printers take
+   only those), unless the Pi's own services answer there */
+static int pi_port(uint16_t p)
+{
+    return p == 53 || p == 67 || p == 68 || p == 80 || p == 123 || p == 137 || p == 138 || p == 139 || p == 445;
+}
+static int port_free(uint8_t proto, uint16_t p, const struct nat *self)
+{
+    for (int i = 0; i < NAT_N; i++)
+        if (nat[i].used && &nat[i] != self && nat[i].proto == proto && nat[i].nport == p) return 0;
+    return 1;
+}
 static struct nat *nat_out(uint8_t proto, uint16_t gport, uint32_t now)
 {
     struct nat *free_e = 0, *old = 0;
@@ -174,12 +203,13 @@ static struct nat *nat_out(uint8_t proto, uint16_t gport, uint32_t now)
     }
     struct nat *e = free_e ? free_e : old;
     if (!e) return 0;
+    if (proto != 1 && gport && gport < 1024 && !pi_port(gport) && port_free(proto, gport, e)) {
+        e->used = 1; e->proto = proto; e->gport = gport; e->nport = gport; e->closing = 0; e->seen = now;
+        return e;
+    }
     for (uint32_t k = 0; k < PORT_N; k++) {               /* a port no entry has */
         uint16_t p = (uint16_t)(PORT_LO + (next_port++ % PORT_N));
-        int taken = 0;
-        for (int i = 0; i < NAT_N && !taken; i++)
-            if (nat[i].used && &nat[i] != e && nat[i].proto == proto && nat[i].nport == p) taken = 1;
-        if (!taken) {
+        if (port_free(proto, p, e)) {
             e->used = 1; e->proto = proto; e->gport = gport; e->nport = p; e->closing = 0; e->seen = now;
             return e;
         }
@@ -243,9 +273,100 @@ static void nat_send(uint8_t *ip, uint32_t n)
     pbuf_free(p);
 }
 
+/* ---- amiganet=lan: the Amiga's own address in the home network --------- */
+
+static int dhcp_type(const uint8_t *b, uint32_t n)
+{
+    for (uint32_t i = 240; i + 2 < n && b[i] != 255; ) {
+        if (b[i] == 0) { i++; continue; }
+        if (b[i] == 53 && b[i + 1] >= 1) return b[i + 2];
+        i += 2u + b[i + 1];
+    }
+    return 0;
+}
+
+/* a frame of the home network: 1 = the Amiga's alone, 0 = (also) the Pi's */
+static int lan_from_wlan(const uint8_t *e, uint32_t n)
+{
+    static uint8_t b[BMHD_NET_FRAME];
+    const uint8_t *pm = bm_wlan_mac();
+    if (!ring || !pm || n < 42 || n > sizeof b) return 0;
+    if (!memcmp(e + 6, pm, 6)) return 0;                  /* the Pi's or the Amiga's own, back from the access point */
+    int many = e[0] & 1;                                  /* broadcast, multicast */
+    uint16_t et = rd16(e + 12);
+    if (et == 0x0806) {
+        if (!lan_ip || rd32(e + 38) != lan_ip) return 0;  /* not about the Amiga */
+        memcpy(b, e, n);
+        if (!many) memcpy(b, guest_mac, 6);
+        if (rd16(b + 20) == 2 && !memcmp(b + 32, pm, 6)) memcpy(b + 32, guest_mac, 6);
+        to_guest(b, n);
+        return 1;
+    }
+    if (et != 0x0800) return 0;
+    const uint8_t *ip = e + 14;
+    uint32_t hl = (ip[0] & 15u) * 4u, dst = rd32(ip + 16), src = rd32(ip + 12);
+    if (hl < 20 || n < 14 + hl + 8) return 0;
+    const uint8_t *l4 = ip + hl;
+    if (ip[9] == 17 && rd16(l4) == 67 && rd16(l4 + 2) == 68 && n >= 14 + hl + 8 + 241) {
+        const uint8_t *d = l4 + 8;
+        if (memcmp(d + 28, guest_mac, 6)) return 0;       /* the Pi's own lease */
+        int t = dhcp_type(d, n - 14 - hl - 8);
+        if (t == 5 && rd32(d + 16) != lan_ip) {
+            lan_ip = rd32(d + 16);
+            kprintf("[ANET] home network: the Amiga is %u.%u.%u.%u\n", d[16], d[17], d[18], d[19]);
+        }
+        if (t == 6) lan_ip = 0;                           /* NAK */
+        memcpy(b, e, n);
+        if (!many) memcpy(b, guest_mac, 6);
+        to_guest(b, n);
+        return 1;
+    }
+    if (lan_ip && dst == lan_ip) {
+        memcpy(b, e, n);
+        memcpy(b, guest_mac, 6);
+        to_guest(b, n);
+        return 1;
+    }
+    if (many && src != lan_ip) to_guest(e, n);            /* discovery, games: the Pi gets it too */
+    return 0;
+}
+
+/* a frame of the Amiga into the home network, with the Pi's Ethernet address */
+static void lan_from_guest(uint8_t *e, uint32_t n)
+{
+    const uint8_t *pm = bm_wlan_mac();
+    struct netif *nf = bm_net_nif();
+    if (!pm || !nf) return;                               /* no WLAN yet */
+    uint16_t et = rd16(e + 12);
+    memcpy(guest_mac, e + 6, 6);
+    uint32_t me = wlan_ip(nf);
+    if (et == 0x0806) {
+        if (n < 42 || rd16(e + 16) != 0x0800) return;
+        if (!memcmp(e + 22, guest_mac, 6)) memcpy(e + 22, pm, 6);
+        uint32_t spa = rd32(e + 28);
+        if (spa && spa != me) lan_ip = spa;               /* also a fixed address set on the Amiga */
+    } else if (et == 0x0800) {
+        if (n < 34) return;
+        uint8_t *ip = e + 14;
+        uint32_t hl = (ip[0] & 15u) * 4u, len = rd16(ip + 2), src = rd32(ip + 12);
+        if ((ip[0] >> 4) != 4 || hl < 20 || len < hl || len > n - 14) return;
+        if (src == me) return;                            /* never with the Pi's address */
+        if (src) lan_ip = src;
+        uint8_t *l4 = ip + hl;
+        if (ip[9] == 17 && len >= hl + 8 + 240 && rd16(l4 + 2) == 67) {
+            uint16_t of = rd16(l4 + 8 + 10), nf2 = (uint16_t)(of | 0x8000u);   /* answer by broadcast */
+            wr16(l4 + 8 + 10, nf2);
+            if (rd16(l4 + 6)) { adj16(l4 + 6, of, nf2); if (!rd16(l4 + 6)) wr16(l4 + 6, 0xffff); }
+        }
+    } else return;                                        /* IPv6 and the rest: not passed on */
+    memcpy(e + 6, pm, 6);
+    bm_wlan_tx(e, n);
+}
+
 /* core 2: a frame from the WLAN. 1 = an answer for the Amiga, taken. */
 int bm_anet_from_wlan(const uint8_t *e, uint32_t n)
 {
+    if (lan_mode) return lan_from_wlan(e, n);
     if (!ring || n < 34 || rd16(e + 12) != 0x0800) return 0;
     struct netif *nf = bm_net_nif();
     if (!nf) return 0;
@@ -259,7 +380,7 @@ int bm_anet_from_wlan(const uint8_t *e, uint32_t n)
     if (pr == 6 || pr == 17) nport = rd16(l40 + 2);
     else if (pr == 1 && l40[0] == 0) nport = rd16(l40 + 4);  /* echo reply */
     else return 0;
-    if (nport < PORT_LO || nport >= PORT_LO + PORT_N) return 0;
+    if ((nport < PORT_LO || nport >= PORT_LO + PORT_N) && (nport >= 1024 || pr == 1 || pi_port(nport))) return 0;
     struct nat *en = nat_in(pr, nport);
     if (!en) return 0;
     static uint8_t b[BMHD_NET_FRAME];
@@ -308,6 +429,7 @@ static void arp(const uint8_t *e, uint32_t n)
 
 static void from_guest(uint8_t *e, uint32_t n)
 {
+    if (lan_mode) { lan_from_guest(e, n); return; }
     uint16_t et = rd16(e + 12);
     if (et == 0x0806) { arp(e, n); return; }
     if (et != 0x0800 || n < 34) return;
@@ -356,6 +478,13 @@ void bm_anet_poll(void)
     volatile struct bmhd_net *r = ring;
     if (!r) return;
     r->link = bm_net_nif() ? 1u : 0u;
+    if (lan_mode != (bm_anet_lan != 0)) {                 /* the F11 setting changed: start afresh */
+        lan_mode = bm_anet_lan != 0;
+        lan_ip = 0;
+        guest_ip = GUEST_IP;
+        memset(nat, 0, sizeof nat);
+        kprintf("[ANET] the Amiga's network: %s\n", lan_mode ? "own address in the home network" : "behind the Pi (10.0.2.15)");
+    }
     static uint8_t f[BMHD_NET_FRAME];
     for (int k = 0; k < 8; k++) {                       /* a few a round: the rest waits */
         uint32_t t = r->tx_tail;

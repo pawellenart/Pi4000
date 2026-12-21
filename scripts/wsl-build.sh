@@ -36,6 +36,7 @@ PACKAGES=(
     parted mtools dosfstools exfatprogs build-essential # image and host tests
     gcc-m68k-linux-gnu                                  # tools/bmhd
     qemu-system-arm                                     # pi500-qemu
+    7zip                                                # scripts/make-update.sh
 )
 
 setup() {
@@ -84,8 +85,11 @@ case "${1:-all}" in
         sync_tree; kernels 3 4 500
         bash "$DST/scripts/setup.sh"
         bash "$DST/scripts/make-image.sh"
+        cp -n "$SRC"/work/out/Pi4000v*.img.xz "$DST/work/out/" 2>/dev/null || true   # the release before, for make-update
+        bash "$DST/scripts/make-update.sh" || echo "No update package (see above) - the image is ready."
         mkdir -p "$SRC/work/out"
         cp --sparse=always "$DST"/work/out/*.img "$SRC/work/out/"
+        cp "$DST"/work/out/*-update.7z "$SRC/work/out/" 2>/dev/null || true
         echo "In the Windows checkout: work/out/"
         ;;
     pi500)

@@ -106,6 +106,8 @@ struct bmhd_cursor {
    68k reads: present is 0 while the rest changes, then changes is counted
    up and present set. */
 #define BMHD_CD_UNIT   4u
+/* v1.47: shared->reserved[0], the kernel's options for the 68k driver */
+#define BMHD_OPT_CD0   1u   /* mount CD0 (ODFileSystem, unit 4) at the start - F11 Drives "CD0 automatic" */
 #define BMHD_CD_MAXSEC (BMHD_CHUNK / 2048u)   /* sectors in one BMHD_CD_READ */
 #define BMHD_CD_TRACKS 99u
 struct bmhd_cd {

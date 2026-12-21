@@ -142,6 +142,9 @@ their capital letters (checksum 0xE619D30D).
 
 ## ODFileSystem (`image/hdd/tools/cd-rom/L`, in the image `amiga/hdd/tools/cd-rom`)
 
+Since v1.48 the `ODFileSystem020` binary is also built into Pi4000's Amiga driver
+`bmhd.device` (`tools/bmhd/odfs.S`, in every kernel), for "CD0 automatic".
+
 CD file system for AmigaOS by Stefan Reinauer, version 1.0.0-rc1, the
 binaries `ODFileSystem` and `ODFileSystem020` from `ODFileSystem.lha`
 (https://github.com/reinauer/ODFileSystem, also on Aminet `disk/cdrom`),
