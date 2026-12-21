@@ -9,17 +9,17 @@ comes from the [development log](PI500.md#development-log) and the logs of the P
 - **OPEN**: never tried on the Pi 500.
 - **BLOCKED**: needs WLAN, which the Pi 500 kernel does not have yet (stage 5).
 
-Result: 3 proven, 4 partly, 6 open, 3 blocked (2026-12-21).
+Result: 6 proven, 3 partly, 4 open, 3 blocked (2026-12-21).
 
 | Issue | Subject | Status | Evidence on the Pi 500 | Test still needed | Pass when |
 |---|---|---|---|---|---|
 | [1](https://github.com/simplemusic-repo/Pi4000/issues/1) | Wrong colours in 32-bit RTG | **OPEN** | None with Picasso96 | T6 | Red, blue and icon colours right, also after changing between 16 and 32 bit |
 | [2](https://github.com/simplemusic-repo/Pi4000/issues/2) | WLAN for the Amiga | **BLOCKED** | – | T12 | The Amiga reaches the internet |
-| [3](https://github.com/simplemusic-repo/Pi4000/issues/3) | Making an HDF takes hours | **PARTLY** | 1000, 500 and 500 MB made, full size (2026-12-20). Time not noted | T2: 2 GB, with a stopwatch | Ready in seconds, full size |
-| [4](https://github.com/simplemusic-repo/Pi4000/issues/4) | System does not start from a folder | **OPEN** | No hard disk of any kind used yet | T4 | Workbench 3.1 starts from the folder, no "C:Version not found"; OS 3.9 too if you have it |
+| [3](https://github.com/simplemusic-repo/Pi4000/issues/3) | Making an HDF takes hours | **PROVEN** | 2000 MB made in one piece in under 16 s, full size, 2026-12-21, [log read](#results) | None | Ready in seconds, full size |
+| [4](https://github.com/simplemusic-repo/Pi4000/issues/4) | System does not start from a folder | **PROVEN** | Workbench 3.1 starts from a folder and from a hard disk image (T3, T4, 2026-12-21, [logs read](#results)) | None | Workbench 3.1 starts from the folder, no "C:Version not found"; OS 3.9 too if you have it |
 | [5](https://github.com/simplemusic-repo/Pi4000/issues/5) | `log.txt` over the network share | **PARTLY** | `log.txt` is written to the card; share blocked | T12 | The log can be fetched from the PC |
 | [6](https://github.com/simplemusic-repo/Pi4000/issues/6) | State of the Art: wrong polygons | **PROVEN** (from ADF) | Watched to its end with v1.45 at full CPU speed on 2026-12-21, no fault seen, [log read](#results) | None. The report used the WHDLoad version, not tried | No streaks, bars or double dancers at CPU speed "full" |
-| [7](https://github.com/simplemusic-repo/Pi4000/issues/7) | Jim Power intro too fast | **OPEN** | The setting survives a restart (2026-12-21); effect on a program not tested | T8 | Slower at once, normal speed at 7 MHz, setting kept after a restart |
+| [7](https://github.com/simplemusic-repo/Pi4000/issues/7) | Jim Power intro too fast | **PROVEN** with SysInfo | Works at once and in the right steps, survives a restart, 2026-12-21, [log read](#results) | None. Jim Power itself not tried | Slower at once, normal speed at 7 MHz, setting kept after a restart |
 | [8](https://github.com/simplemusic-repo/Pi4000/issues/8) | Volume below 100 % | **OPEN** | HDMI sound works; volume result not recorded | T9 | Clearly quieter at 50 % and 10 %, clean sound, setting kept |
 | [9](https://github.com/simplemusic-repo/Pi4000/issues/9) | Big files hang on the network share | **BLOCKED** | – | T12: 2 MB, 100 MB and 700 MB both ways | No stall, files identical |
 | [10](https://github.com/simplemusic-repo/Pi4000/issues/10) | Network support (`bsdsocket.library`) | **BLOCKED** | – | T12 | An Amiga program loads a web page |
@@ -111,6 +111,66 @@ On the card: `kick40068.A1200` first (choice 4), `kick40068.A4000` second (choic
   Kickstart starts normally, 50 pictures a second.
 - The other log is from the start before the choice was saved: the setting still had the old name `kick40068-A4000.rom`, no longer on the card, so the first 3.1
   was taken (`kick40068.A1200`), as intended. A start with `kick40068.A1200` in the settings is not in a log; the PC test covers it.
+
+### 2026-12-21: T8, CPU speed, and T2, new hard disk of 2 GB
+
+Kernel with the name fix, Kickstart 3.1 of the A4000, SysInfo 4.4. Values from the three screenshots:
+
+| CPU speed | Dhrystones | Mips | Against the real machine in SysInfo's list |
+|---|---|---|---|
+| Full | 2,977,075 | 3107 | 163 times an A4000 68040 25 MHz |
+| 68020 14 MHz A1200 | 3288 | 3.43 | 2.70 times an A1200 |
+| 68000 7 MHz A500 | 801 | 0.83 | 1.51 times an A600 |
+
+- **CPU speed passed:** changed in the menu while SysInfo ran, without a restart. The two limited speeds are 4.1 to 1, as set (2.8 to 0.7 million instructions a
+  second). Both are faster than the machine they are named after: Pi4000 counts instructions, not cycles.
+- **2 GB disk passed:** `Neu1.hdf`, 2,097,152,000 bytes, `fertig (am Stueck)`. Started at 176.3 s, finished before the log ends at 192 s. The first MB
+  is zeroed, the end can be read. Not used as a drive yet (T3).
+- **Seen on the way:** at full speed, from 23 to 43 s, only 4 to 7 pictures a second and 5 to 14 `HDMI-Ton-Aussetzer` a second. Core 3 needed 211 ms a picture instead
+  of about 3. It ended by itself, before the first screenshot. The tester had clicked SPEED in SysInfo
+  around then, so it goes with SysInfo's speed test at full speed. Why it slows core 3 (perhaps the memory's bandwidth) is not examined. No other log shows it,
+  and it did not happen in the tests at the two limited speeds.
+
+### 2026-12-21: T3, Workbench 3.1 on a hard disk
+
+Kernel with the name fix, Kickstart 3.1 of the A4000, DH0 = `Neu1.hdf` (2 GB, from T2). The first hard disk used on the Pi 500.
+
+- **Installing and starting passed:** Workbench 3.1 installed from its six floppies through the F12 menu. After an Amiga reset with empty drives DH0 was mounted, and the
+  tester saw Workbench start from it. 50 pictures a second, none skipped, 43 to 46 in eight single seconds; one `HDMI-Ton-Aussetzer`, at the start.
+- **The disk is sound (image read on the PC):** 356 files and 56 folders; every checksum right, no block used twice, the bitmap valid and matching. 357 files of the
+  floppies are on it with the same contents. Others were not installed (languages, printers) or changed by the installation (icons, `Startup-Sequence`).
+- **Fault found: AmigaOS uses only 1023 MB of the 2 GB.** The root block is at 999424, so the volume has 1,998,848 blocks, not 4,096,000. That is 62464
+  cylinders of 32 blocks: 128000 less 65536. `bmhd.device` gives a plain image 1 surface and 32 blocks a track, so from 1 GiB on there are more than 65535
+  cylinders, and Kickstart 3.1 keeps only 16 bits of them. Images up to 1000 MB have 64000 cylinders at most and are not affected. What is on the disk
+  is safe; the rest is not used.
+- **Fixed, passed on the Pi 500 (see below):** an empty image from 1 to 4 GiB gets fewer cylinders, a formatted one keeps its numbers
+  (`machine/arm/frf_hdgeom.h`, PC test `test_v146_hdgeom`). In QEMU, with this Kickstart and a 2000 MB image: formatted with the old kernel 1023 MB, the root
+  block at 999424 as here; with the new one 2097 MB. The new kernel then read and wrote both disks without a fault.
+- **Large file and a new start passed (same kernel, image read on the PC):** a file of 5,873,796 bytes made with `Join` on DH0 and copied there. After F11, Power off
+  and a new start from DH0 both were there; both have exactly the expected contents. The disk is still sound: 363 files, bitmap valid. **T3 is done.**
+
+### 2026-12-21: T4, Workbench 3.1 from a folder
+
+Same kernel (built 09:35:56, without the 1 GiB fix) and Kickstart as T3. DH0 = the folder `amiga/hdd/Workbench`, no disk image mounted, no floppy.
+
+- **Passed:** the system copied from `Neu1.hdf` with `Copy DH0: DH1: ALL CLONE` starts from the folder; `C:Version` is found. Creating, renaming, listing and
+  deleting a file worked. 50 pictures a second (49 in eight seconds), none skipped; no failure in the log; clean power-off.
+- **The copy is complete (compared on the PC):** 356 files and 56 folders, all with the same contents as on the disk image.
+- **Seen, free space:** the window shows "2% full, 800M free, 2,096M in use"; really about 125 GB of 128 GB are free. Probably Workbench 3.1 cannot
+  calculate with a partition this large (not examined). A program that checks for free space first might refuse.
+- **Seen, date:** the Amiga's date is 1 January 1978, though the Pi's clock stood at 2026-12-06 (log, and the time of the new file, shown as "Future").
+  From the disk image it was 4 September 1995, also not the Pi's date. So Kickstart does not seem to take the time from the emulated clock chip. Cause not known.
+
+### 2026-12-21: hard disk files over 1 GiB, with the fix
+
+Kernel from the branch `hdf-over-1gb` (MD5 `b2ec76b0...`), Kickstart 3.1 of the A4000, DH0 = `Neu1.hdf` (formatted with the old kernel), DH1 = `Neu2.hdf` (new, 2000 MB).
+
+- **Passed, new disk:** made in the menu and formatted in Workbench, `Info` shows 1999M (the old kernel gave 975M). The system copied to it with `Copy ALL CLONE`;
+  after F11, Power off and a new start the listing is the same.
+- **Passed, old disk:** Workbench starts from it as before, `Info` shows 975M; the log says "geometry left as it was".
+- **Both images are sound (read on the PC):** every checksum right, the bitmaps valid. The root block of the new one is at 2048000, the middle. All 356 files and
+  56 folders are the same on both, and unchanged on the old one since T3 (apart from the deleted test files).
+- 50 pictures a second in the session after the restart, none skipped, no failure in the log. Not tested: a disk filled beyond 1 GB, sizes other than 2000 MB.
 
 ## Tests, in this order
 
