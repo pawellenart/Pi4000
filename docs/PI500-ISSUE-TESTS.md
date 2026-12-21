@@ -9,11 +9,11 @@ comes from the [development log](PI500.md#development-log) and the logs of the P
 - **OPEN**: never tried on the Pi 500.
 - **BLOCKED**: needs WLAN, which the Pi 500 kernel does not have yet (stage 5).
 
-Result: 8 proven, 3 partly, 2 open, 3 blocked (2026-12-21).
+Result: 9 proven, 2 partly, 2 open, 3 blocked (2026-12-21).
 
 | Issue | Subject | Status | Evidence on the Pi 500 | Test still needed | Pass when |
 |---|---|---|---|---|---|
-| [1](https://github.com/simplemusic-repo/Pi4000/issues/1) | Wrong colours in 32-bit RTG | **PARTLY** | Workbench 3.1's four colours are right in 16 and 32 bit, also after changing (T6, 2026-12-21, [log read](#results)). The fault was in the icons' further colours (pens 4 and up), which Workbench 3.1's icons do not use | T6 with MagicWB icons | Red, blue and icon colours right, also after changing between 16 and 32 bit |
+| [1](https://github.com/simplemusic-repo/Pi4000/issues/1) | Wrong colours in 32-bit RTG | **PROVEN** | Workbench and MagicWB icons (pens 4 and up, where the fault was) keep their colours in 16 and 32 bit, also after changing twice (T6, 2026-12-21, [logs read](#results)) | None | Red, blue and icon colours right, also after changing between 16 and 32 bit |
 | [2](https://github.com/simplemusic-repo/Pi4000/issues/2) | WLAN for the Amiga | **BLOCKED** | – | T12 | The Amiga reaches the internet |
 | [3](https://github.com/simplemusic-repo/Pi4000/issues/3) | Making an HDF takes hours | **PROVEN** | 2000 MB made in one piece in under 16 s, full size, 2026-12-21, [log read](#results) | None | Ready in seconds, full size |
 | [4](https://github.com/simplemusic-repo/Pi4000/issues/4) | System does not start from a folder | **PROVEN** | Workbench 3.1 starts from a folder and from a hard disk image (T3, T4, 2026-12-21, [logs read](#results)) | None | Workbench 3.1 starts from the folder, no "C:Version not found"; OS 3.9 too if you have it |
@@ -187,12 +187,21 @@ Kernel with the 1 GiB fix (MD5 `b2ec76b0...`), Kickstart 3.1, DH0 = `Neu2.hdf`, 
 - **Passed:** Workbench in 1024x768 16 bit, 32 bit, 16 bit again, then 1920x1080 32 bit. The tester saw right colours and a clean pointer each time.
 - **Colours measured in the screenshots:** only Workbench's four (grey, white, black, blue). 32 bit `aaaaaa ffffff 000000 6688bb`, 16 bit the same but for its
   coarser steps. No red and blue swapped. The pointer is not in RTG screenshots, so it is judged by eye only.
-- **Not covered for issue 1:** icons with more than four colours, such as MagicWB. That was the fault reported.
+- **Not covered here:** icons with more than four colours, such as MagicWB. That was the fault reported in issue 1; see below.
 - **Print:** four correct PNGs, one of 1920x1080 (6.2 MB). The log does not say `(zeilenweise)`: the picture was copied in one piece, so reading line by line, used
   when memory is short, was not tried here.
 - 59 to 60 pictures a second in RTG, none skipped; no failure in the log. `Neu2.hdf` is sound after the installation (406 files, bitmap valid).
 - **When installing:** the support files are suggested for `Work:`, which does not exist here; `SYS:` is right. The source folder should not be called `Picasso96`,
   as the installer adds an assign of that name; otherwise switch its drive off before the restart.
+
+### 2026-12-21: T6, MagicWB icons (issue 1)
+
+As above, with 28 icons of the set MS-MWB-1 from Aminet (more than four colours) in an open window, in a folder drive. The MagicWB palette is not installed, so
+pens 4 to 6 are pure blue, magenta and cyan: red and blue swapped would show at once.
+
+- **Passed (measured in six screenshots):** native PAL with 256 colours as the reference, then 1024x768 in 16, 32, 16 and 32 bit. Pens 4 to 6 have the same colour at
+  the same place in all RTG pictures (7850 points), and the native picture has exactly twice as many of each, as its pixels are doubled in height.
+- The log has no line "had red and blue swapped - repaired": the correction made for issue 1 was not needed. Not tested: the MagicWB palette itself.
 
 ## Tests, in this order
 
