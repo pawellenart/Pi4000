@@ -9,18 +9,18 @@ comes from the [development log](PI500.md#development-log) and the logs of the P
 - **OPEN**: never tried on the Pi 500.
 - **BLOCKED**: needs WLAN, which the Pi 500 kernel does not have yet (stage 5).
 
-Result: 6 proven, 3 partly, 4 open, 3 blocked (2026-12-21).
+Result: 8 proven, 3 partly, 2 open, 3 blocked (2026-12-21).
 
 | Issue | Subject | Status | Evidence on the Pi 500 | Test still needed | Pass when |
 |---|---|---|---|---|---|
-| [1](https://github.com/simplemusic-repo/Pi4000/issues/1) | Wrong colours in 32-bit RTG | **OPEN** | None with Picasso96 | T6 | Red, blue and icon colours right, also after changing between 16 and 32 bit |
+| [1](https://github.com/simplemusic-repo/Pi4000/issues/1) | Wrong colours in 32-bit RTG | **PARTLY** | Workbench 3.1's four colours are right in 16 and 32 bit, also after changing (T6, 2026-12-21, [log read](#results)). The fault was in the icons' further colours (pens 4 and up), which Workbench 3.1's icons do not use | T6 with MagicWB icons | Red, blue and icon colours right, also after changing between 16 and 32 bit |
 | [2](https://github.com/simplemusic-repo/Pi4000/issues/2) | WLAN for the Amiga | **BLOCKED** | – | T12 | The Amiga reaches the internet |
 | [3](https://github.com/simplemusic-repo/Pi4000/issues/3) | Making an HDF takes hours | **PROVEN** | 2000 MB made in one piece in under 16 s, full size, 2026-12-21, [log read](#results) | None | Ready in seconds, full size |
 | [4](https://github.com/simplemusic-repo/Pi4000/issues/4) | System does not start from a folder | **PROVEN** | Workbench 3.1 starts from a folder and from a hard disk image (T3, T4, 2026-12-21, [logs read](#results)) | None | Workbench 3.1 starts from the folder, no "C:Version not found"; OS 3.9 too if you have it |
 | [5](https://github.com/simplemusic-repo/Pi4000/issues/5) | `log.txt` over the network share | **PARTLY** | `log.txt` is written to the card; share blocked | T12 | The log can be fetched from the PC |
 | [6](https://github.com/simplemusic-repo/Pi4000/issues/6) | State of the Art: wrong polygons | **PROVEN** (from ADF) | Watched to its end with v1.45 at full CPU speed on 2026-12-21, no fault seen, [log read](#results) | None. The report used the WHDLoad version, not tried | No streaks, bars or double dancers at CPU speed "full" |
 | [7](https://github.com/simplemusic-repo/Pi4000/issues/7) | Jim Power intro too fast | **PROVEN** with SysInfo | Works at once and in the right steps, survives a restart, 2026-12-21, [log read](#results) | None. Jim Power itself not tried | Slower at once, normal speed at 7 MHz, setting kept after a restart |
-| [8](https://github.com/simplemusic-repo/Pi4000/issues/8) | Volume below 100 % | **OPEN** | HDMI sound works; volume result not recorded | T9 | Clearly quieter at 50 % and 10 %, clean sound, setting kept |
+| [8](https://github.com/simplemusic-repo/Pi4000/issues/8) | Volume below 100 % | **PROVEN** | Over HDMI each step sounds as set, 50 % is kept after switching off (T9, 2026-12-21, [log read](#results)) | None; T11 for USB sound | Clearly quieter at 50 % and 10 %, clean sound, setting kept |
 | [9](https://github.com/simplemusic-repo/Pi4000/issues/9) | Big files hang on the network share | **BLOCKED** | – | T12: 2 MB, 100 MB and 700 MB both ways | No stall, files identical |
 | [10](https://github.com/simplemusic-repo/Pi4000/issues/10) | Network support (`bsdsocket.library`) | **BLOCKED** | – | T12 | An Amiga program loads a web page |
 | [11](https://github.com/simplemusic-repo/Pi4000/issues/11) | CD images (iso/cue/bin) | **OPEN** | None | T5 | CD icon appears, files readable, disc change seen |
@@ -28,7 +28,7 @@ Result: 6 proven, 3 partly, 4 open, 3 blocked (2026-12-21).
 | [13](https://github.com/simplemusic-repo/Pi4000/issues/13) | Amiga Forever ROMs do not start | **OPEN** | Decoding only tested on the PC | T1, with `rom.key` | Log: `decoded with rom.key`; the ROM starts |
 | [14](https://github.com/simplemusic-repo/Pi4000/issues/14) | No picture on a Pi 400 | **PARTLY** | Picture works on one monitor at 1080p, on the socket next to the power socket | T10 | Picture on other monitors; a wrong socket or monitor is documented |
 | [15](https://github.com/simplemusic-repo/Pi4000/issues/15) | Pi 500 support, first start from a new card | **PROVEN** | v1.44 and v1.45 on 2026-12-20: data partition made, 50 Hz, sound | None; repeat for each release | As before |
-| [16](https://github.com/simplemusic-repo/Pi4000/issues/16) | Print key saves no picture | **PARTLY** | v1.45: three correct 800x572 pictures of the native screen. The fault was on large RTG screens | T6 | Correct 1920x1080 PNG; the log says `(zeilenweise)` |
+| [16](https://github.com/simplemusic-repo/Pi4000/issues/16) | Print key saves no picture | **PROVEN** | Correct PNG of a 1920x1080 RTG screen in 32 bit, and of smaller ones (T6, 2026-12-21, [log read](#results)) | None | Correct 1920x1080 PNG |
 
 ## The Kickstart name mix-up
 
@@ -172,6 +172,28 @@ Kernel from the branch `hdf-over-1gb` (MD5 `b2ec76b0...`), Kickstart 3.1 of the 
   56 folders are the same on both, and unchanged on the old one since T3 (apart from the deleted test files).
 - 50 pictures a second in the session after the restart, none skipped, no failure in the log. Not tested: a disk filled beyond 1 GB, sizes other than 2000 MB.
 
+### 2026-12-21: T9, volume
+
+Kernel with the 1 GiB fix (MD5 `b2ec76b0...`), Pinball Dreams, sound over HDMI.
+
+- **Passed (tester's ears):** 100, 50, 10 %, mute and 100 % again each sounded as set. After Save at 50 %, switching off and on, the menu still said 50 % and it sounded so.
+- **On the card:** `bm_hdmi_volume=-6`, which is 50 %. The log covers the 20 seconds after the restart: 50 pictures a second, none skipped, no `HDMI-Ton-Aussetzer`,
+  clean power-off. The changes of the volume before it are not in the log. Whether a click can be heard on changing was not reported. USB sound: not tested (T11).
+
+### 2026-12-21: T6, Picasso96
+
+Kernel with the 1 GiB fix (MD5 `b2ec76b0...`), Kickstart 3.1, DH0 = `Neu2.hdf`, Picasso96 2.0 from Aminet with the card uaegfx. The first RTG picture on the Pi 500.
+
+- **Passed:** Workbench in 1024x768 16 bit, 32 bit, 16 bit again, then 1920x1080 32 bit. The tester saw right colours and a clean pointer each time.
+- **Colours measured in the screenshots:** only Workbench's four (grey, white, black, blue). 32 bit `aaaaaa ffffff 000000 6688bb`, 16 bit the same but for its
+  coarser steps. No red and blue swapped. The pointer is not in RTG screenshots, so it is judged by eye only.
+- **Not covered for issue 1:** icons with more than four colours, such as MagicWB. That was the fault reported.
+- **Print:** four correct PNGs, one of 1920x1080 (6.2 MB). The log does not say `(zeilenweise)`: the picture was copied in one piece, so reading line by line, used
+  when memory is short, was not tried here.
+- 59 to 60 pictures a second in RTG, none skipped; no failure in the log. `Neu2.hdf` is sound after the installation (406 files, bitmap valid).
+- **When installing:** the support files are suggested for `Work:`, which does not exist here; `SYS:` is right. The source folder should not be called `Picasso96`,
+  as the installer adds an assign of that name; otherwise switch its drive off before the restart.
+
 ## Tests, in this order
 
 Before starting: v1.45 or later, monitor on its own power supply, an empty `amiga/sys/log.txt` on the card. Each start
@@ -187,7 +209,7 @@ overwrites the log, so **copy it after every test**. Use copies of hard disk fil
 | **T6** RTG | 1, 16 | T3 with Picasso96, card `uaegfx` | 16 bit, then 32 bit, then 16 again; look at the colours and the pointer. Press Print at 1920x1080 in 32 bit. 8 bit is known to be missing |
 | **T7** State of the Art | 6 | Demo as ADF, or WHDLoad | CPU speed "full". Watch it all, screenshots of any fault |
 | **T8** CPU speed | 7 | Jim Power, or SysInfo | F11, System, CPU speed: full, 68020 14 MHz, 68000 7 MHz while running. Save, restart |
-| **T9** Volume | 8 | Anything with music | F11, Sound: 100, 50, 10 %, mute, 100. Save, restart |
+| **T9** Volume | 8 | Anything with music | F11, Sound: 100, 50, 10 %, mute, 100. Set 50 % (100 % is the default and proves nothing), Save, switch off and on |
 | **T10** Monitors | 14 | A second monitor or TV, if possible one that is not 1080p | Start with each; note the resolution and 50 Hz. Then the second HDMI socket (only the first is supported) |
 | **T11** USB sound | 8 (reported with one) | USB sound card, 16 bit 48 kHz | Plug in before the start, choose it in F11, Sound, repeat T9 |
 | **T12** Network | 2, 5, 9, 10 | **Stage 5 first** | WLAN, share, log, big files both ways, then `uaenet.device` on the Amiga |
