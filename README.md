@@ -287,15 +287,20 @@ The aim is to match the Pi 4 and 400. Details and technical notes:
 | First start from a new card: the data partition is made | Works (tried with v1.38, v1.44 and v1.45) |
 | HDMI picture, PAL at 50 Hz, smooth scrolling | Works, also switching PAL/NTSC in the menu (use the HDMI socket next to the power socket) |
 | HDMI sound | Works (48 kHz stereo); longest logged run so far: 32 minutes |
-| Hard disks (`.hdf`) | Making a new one in the menu works; using one is not tested yet |
+| Hard disks (`.hdf`), folder drives | Work: new disks made in the menu, Workbench 3.1 starts from a disk and from a folder |
+| CD drive (`.iso`, `.cue`/`.bin`) | Works, also changing the disc while running; audio tracks are not played, as on the other models |
+| RTG (Picasso96) | Works in 16 and 32 bit, up to 1920x1080; 8-bit modes are still missing |
 | Built-in keyboard, USB mouse, menus | Works |
-| USB hubs, USB sound cards, RTG (Picasso96) | Not tested yet; 8-bit RTG modes are still missing |
+| USB hubs, plugging in later, USB sound cards | Not tested yet |
 | HDMI output (720p, 1080p …) in the menu | No effect: the Pi 500's firmware chooses the resolution |
 | WLAN, Bluetooth, CRT effects | Not yet |
 | Headphone jack | The Pi 500 has none: sound goes to HDMI |
 
-Tried so far: AROS, Kickstart 3.1 (A4000), SysInfo, Pinball Dreams and Pinball Fantasies. Only the
-Pi 500 is meant: a Raspberry Pi 5 does not start with this image.
+Tried so far: AROS, the A4000 Kickstarts 3.1, 3.2 and 3.2.2, Workbench 3.1, SysInfo, Pinball Dreams,
+Pinball Fantasies and State of the Art; two monitors ([test results](docs/PI500-ISSUE-TESTS.md)).
+What is left before "experimental" goes:
+[docs/PI500.md](docs/PI500.md#when-experimental-can-go). Only the Pi 500 is meant: a Raspberry Pi 5
+does not start with this image.
 
 ## Status
 
