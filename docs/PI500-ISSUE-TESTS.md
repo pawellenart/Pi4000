@@ -9,7 +9,7 @@ comes from the [development log](PI500.md#development-log) and the logs of the P
 - **OPEN**: never tried on the Pi 500.
 - **BLOCKED**: needs WLAN, which the Pi 500 kernel does not have yet (stage 5).
 
-Result: 9 proven, 2 partly, 2 open, 3 blocked (2026-12-21).
+Result: 10 proven, 2 partly, 1 open, 3 blocked (2026-12-21).
 
 | Issue | Subject | Status | Evidence on the Pi 500 | Test still needed | Pass when |
 |---|---|---|---|---|---|
@@ -23,7 +23,7 @@ Result: 9 proven, 2 partly, 2 open, 3 blocked (2026-12-21).
 | [8](https://github.com/simplemusic-repo/Pi4000/issues/8) | Volume below 100 % | **PROVEN** | Over HDMI each step sounds as set, 50 % is kept after switching off (T9, 2026-12-21, [log read](#results)) | None; T11 for USB sound | Clearly quieter at 50 % and 10 %, clean sound, setting kept |
 | [9](https://github.com/simplemusic-repo/Pi4000/issues/9) | Big files hang on the network share | **BLOCKED** | – | T12: 2 MB, 100 MB and 700 MB both ways | No stall, files identical |
 | [10](https://github.com/simplemusic-repo/Pi4000/issues/10) | Network support (`bsdsocket.library`) | **BLOCKED** | – | T12 | An Amiga program loads a web page |
-| [11](https://github.com/simplemusic-repo/Pi4000/issues/11) | CD images (iso/cue/bin) | **OPEN** | None | T5 | CD icon appears, files readable, disc change seen |
+| [11](https://github.com/simplemusic-repo/Pi4000/issues/11) | CD images (iso/cue/bin) | **PROVEN**, `.cue` with the fix | `.iso`, `.bin` and `.cue` with `.bin` read without a wrong byte, disc changed while running (T5, 2026-12-21, [logs read](#results)) | None. Audio tracks are not played yet | CD icon appears, files readable, disc change seen |
 | [12](https://github.com/simplemusic-repo/Pi4000/issues/12) | A4000 Kickstarts 3.1, 3.2, 3.2.3 hang | **PROVEN**, 3.2.3 itself not tried | 3.1 (40.68), 3.2 (47.96) and 3.2.2 (47.111) passed with v1.45 on 2026-12-21, [logs read](#results) | 3.2.3 (47.115) when the ROM is available | Each starts, and the log names the A4000 ROM |
 | [13](https://github.com/simplemusic-repo/Pi4000/issues/13) | Amiga Forever ROMs do not start | **OPEN** | Decoding only tested on the PC | T1, with `rom.key` | Log: `decoded with rom.key`; the ROM starts |
 | [14](https://github.com/simplemusic-repo/Pi4000/issues/14) | No picture on a Pi 400 | **PARTLY** | Picture works on one monitor at 1080p, on the socket next to the power socket | T10 | Picture on other monitors; a wrong socket or monitor is documented |
@@ -202,6 +202,27 @@ pens 4 to 6 are pure blue, magenta and cyan: red and blue swapped would show at 
 - **Passed (measured in six screenshots):** native PAL with 256 colours as the reference, then 1024x768 in 16, 32, 16 and 32 bit. Pens 4 to 6 have the same colour at
   the same place in all RTG pictures (7850 points), and the native picture has exactly twice as many of each, as its pixels are doubled in height.
 - The log has no line "had red and blue swapped - repaired": the correction made for issue 1 was not needed. Not tested: the MagicWB palette itself.
+
+### 2026-12-21: T5, CD drive
+
+Kernel: this fork with v1.48 merged (MD5 `5051797f...`), its first run on the Pi 500. Kickstart 3.1, DH0 = `Neu2.hdf`, "CD0 automatic" on, so nothing was installed.
+Two generated discs of 44 files each: `TestA.iso` (10 MB), and `TestB.cue` with `TestB.bin` (5 MB of data in raw sectors, and an audio track).
+
+- **Passed:** all 44 files of each disc, copied to DH0 in the Shell, are identical to the originals. `Neu2.hdf` is sound (494 files, bitmap valid).
+- **Disc change:** from `TestA.iso` to disc B without a restart; the log shows it. The tester saw both CDs in Workbench; there is no
+  screenshot of the icons.
+- **Fault found:** the menu did not list `TestB.cue` but `TestB.bin`. `cdc_cb` in `bm_cfg.c` leaves out every file under 2048 bytes, and a `.cue` is a short text
+  (here 135 bytes). The `.bin` alone gives the data, but no audio tracks. So the `.cue` was not tested on the Pi 500; in QEMU, set in the `.uae`, it works.
+- **Clock:** `Date` says 6 December 2026, as Pi4000's clock does. With v1.45 it was 1995.
+- Not tested: CD-ROM-Install (issue 12, last comments), images in a folder below `amiga/iso`, "Empty".
+
+### 2026-12-21: T5 again, the `.cue` with the fix
+
+Kernel from the branch `fix-small-cue` (MD5 `53611d2c...`): the 2048 byte limit is only for `.iso` and `.bin`.
+
+- **Passed:** `TestB.cue` chosen in the menu while running, in place of `TestB.bin`. The log shows both tracks (`2 track(s) (2352 data, 2352 audio)`), before it was one.
+- All 44 files copied from it are identical to the originals. `CDDA` with the audio track is there too. As expected the audio cannot be read: the log shows one refused read,
+  at the start of the audio track (sector 2813). `Neu2.hdf` is sound (539 files, bitmap valid).
 
 ## Tests, in this order
 
