@@ -9,7 +9,7 @@ comes from the [development log](PI500.md#development-log) and the logs of the P
 - **OPEN**: never tried on the Pi 500.
 - **BLOCKED**: needs WLAN, which the Pi 500 kernel does not have yet (stage 5).
 
-Result: 2 proven, 4 partly, 7 open, 3 blocked (2026-12-21).
+Result: 3 proven, 4 partly, 6 open, 3 blocked (2026-12-21).
 
 | Issue | Subject | Status | Evidence on the Pi 500 | Test still needed | Pass when |
 |---|---|---|---|---|---|
@@ -18,7 +18,7 @@ Result: 2 proven, 4 partly, 7 open, 3 blocked (2026-12-21).
 | [3](https://github.com/simplemusic-repo/Pi4000/issues/3) | Making an HDF takes hours | **PARTLY** | 1000, 500 and 500 MB made, full size (2026-12-20). Time not noted | T2: 2 GB, with a stopwatch | Ready in seconds, full size |
 | [4](https://github.com/simplemusic-repo/Pi4000/issues/4) | System does not start from a folder | **OPEN** | No hard disk of any kind used yet | T4 | Workbench 3.1 starts from the folder, no "C:Version not found"; OS 3.9 too if you have it |
 | [5](https://github.com/simplemusic-repo/Pi4000/issues/5) | `log.txt` over the network share | **PARTLY** | `log.txt` is written to the card; share blocked | T12 | The log can be fetched from the PC |
-| [6](https://github.com/simplemusic-repo/Pi4000/issues/6) | State of the Art: wrong polygons | **OPEN** | None. The fix is in the JIT, and the Pi 500 has another processor | T7 | No streaks, bars or double dancers at CPU speed "full" |
+| [6](https://github.com/simplemusic-repo/Pi4000/issues/6) | State of the Art: wrong polygons | **PROVEN** (from ADF) | Watched to its end with v1.45 at full CPU speed on 2026-12-21, no fault seen, [log read](#results) | None. The report used the WHDLoad version, not tried | No streaks, bars or double dancers at CPU speed "full" |
 | [7](https://github.com/simplemusic-repo/Pi4000/issues/7) | Jim Power intro too fast | **OPEN** | The setting survives a restart (2026-12-21); effect on a program not tested | T8 | Slower at once, normal speed at 7 MHz, setting kept after a restart |
 | [8](https://github.com/simplemusic-repo/Pi4000/issues/8) | Volume below 100 % | **OPEN** | HDMI sound works; volume result not recorded | T9 | Clearly quieter at 50 % and 10 %, clean sound, setting kept |
 | [9](https://github.com/simplemusic-repo/Pi4000/issues/9) | Big files hang on the network share | **BLOCKED** | – | T12: 2 MB, 100 MB and 700 MB both ways | No stall, files identical |
@@ -42,7 +42,7 @@ The saved Pi 500 logs (v1.38-500, 2026-12-20) ask for one ROM and load another:
 Cause: `kick_resolve()` in `machine/arm/bm_cfg.c` compares names without their ending. `kick40068.A1200` and
 `kick40068.A4000` are then both `kick40068`, and the first one wins. The code is shared by all models and still in v1.45.
 **Fixed** on 2026-12-21 on the branch `fix-kickstart-name`: the full name decides first (`machine/arm/frf_kickname.h`, PC test
-`test_v146_kickname`). Not yet tried on the Pi 500.
+`test_v146_kickname`). **Passed on the Pi 500** the same day, see [Results](#results).
 The A1200 ROM never had the fault of issues 12 and 13, so these runs do not prove the fix. On 2026-12-21 it happened the other way
 round: the setting said `kick40068.A1200` and the A4000 ROM was loaded, because it came first on the card.
 
@@ -91,6 +91,26 @@ ROM `kick322-A4000.rom`, CRC32 `4bea9798`. CPU speed "full".
   the log cannot tell, as `Maus-Meldungen` stays 0 on the Pi 500 (the USB driver for the Pi 4 and Pi 500 does not count them).
 
 **Tester's report for all three Kickstarts (3.1, 3.2, 3.2.2):** Pinball Dreams ran and played very well.
+
+### 2026-12-21: T7, State of the Art, v1.45
+
+`Stateart.adf` (CRC32 `06a38a1a`, a Skid Row version), Kickstart 3.1 of the A4000, CPU speed "full".
+
+- **Passed:** the tester watched it to its end and saw nothing wrong. Four screenshots (`Shot004` to `Shot007`) show clean shapes, without streaks or bars.
+- The handling of code that rewrites itself was in use: 198 seconds with it in the log, about 410,000 instructions translated on their own.
+- 50 pictures a second (49 now and then) for the whole demo, none skipped; no `HDMI-Ton-Aussetzer`.
+- The demo ended about 234 s after the disk went in (tester). From then on the log counts 0 pictures a second and no CPU access until it was switched off a
+  minute later: the chipset loop stood still too, unlike in the Pinball Dreams pause. No message in the log; cause not examined.
+
+### 2026-12-21: the Kickstart name fix on the Pi 500
+
+Kernel from the branch `fix-kickstart-name` (MD5 `2666fe54...`, the same on the card; build of 2026-12-21 09:35:56 in both logs, version still 1.45).
+On the card: `kick40068.A1200` first (choice 4), `kick40068.A4000` second (choice 5).
+
+- **Passed:** `kickstart_rom_file="kick40068.A4000"` gives choice 5 and loads `kick40068.A4000`. The old kernel would have taken the first of the two, the A1200.
+  Kickstart starts normally, 50 pictures a second.
+- The other log is from the start before the choice was saved: the setting still had the old name `kick40068-A4000.rom`, no longer on the card, so the first 3.1
+  was taken (`kick40068.A1200`), as intended. A start with `kick40068.A1200` in the settings is not in a log; the PC test covers it.
 
 ## Tests, in this order
 
