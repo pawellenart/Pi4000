@@ -16,8 +16,8 @@ project's releases page, or your own build ([BUILDING.md](BUILDING.md)).
 
 ## What you need
 
-- **A Raspberry Pi 3A+, 3B, 3B+, Zero 2 W, 4, 400 or 500.** The Pi 500 is new
-  (since v1.44, experimental): [what works](../README.md#raspberry-pi-500).
+- **A Raspberry Pi 3A+, 3B, 3B+, Zero 2 W, 4, 400 or 500.** The Pi 500 is
+  supported since v1.44: [what works](../README.md#raspberry-pi-500).
 - A microSD card. Everything on it will be erased. 8 GB or more is sensible.
 - An HDMI monitor or TV, a USB keyboard, a USB mouse.
 - For most Amiga software, **your own Kickstart ROM** and Workbench disks.

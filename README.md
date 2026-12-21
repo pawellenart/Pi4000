@@ -40,7 +40,7 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
 ## What it does
 
 - Runs on **Raspberry Pi 3A+, 3B, 3B+, Zero 2 W, 4, 400 and 500** (the image picks
-  the right kernel by itself; the Pi 500 is new and experimental, see
+  the right kernel by itself; what works on the Pi 500:
   [Raspberry Pi 500](#raspberry-pi-500))
 - Settings in `amiga/config/A4000.uae` in WinUAE/Amiberry format
 - Kickstart from `amiga/rom` (`kick13.rom`, `kick20.rom`, `kick31.rom` …),
@@ -272,8 +272,8 @@ default applies.
 - **Raspberry Pi 4 / 400** – their own kernel (chosen automatically): SD card,
   USB keyboard and mouse, Bluetooth controllers, WLAN, HDMI sound and USB sound
   cards; USB gamepads and USB sticks are not tested there yet
-- **Raspberry Pi 500** – experimental, since v1.44, with a kernel of its own
-  (chosen automatically); see below
+- **Raspberry Pi 500** – supported since v1.44, with a kernel of its own
+  (chosen automatically); WLAN is a beta, Bluetooth is still missing; see below
 
 ### Raspberry Pi 500
 
@@ -299,8 +299,8 @@ The aim is to match the Pi 4 and 400. Details and technical notes:
 
 Tried so far: AROS, the A4000 Kickstarts 3.1, 3.2 and 3.2.2, Workbench 3.1, SysInfo, Pinball Dreams,
 Pinball Fantasies and State of the Art; two monitors ([test results](docs/PI500-ISSUE-TESTS.md)).
-What is left before "experimental" goes:
-[docs/PI500.md](docs/PI500.md#when-experimental-can-go). Only the Pi 500 is meant: a Raspberry Pi 5
+What is still open:
+[docs/PI500.md](docs/PI500.md#what-is-still-open). Only the Pi 500 is meant: a Raspberry Pi 5
 does not start with this image.
 
 ## Status
