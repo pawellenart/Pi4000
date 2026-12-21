@@ -96,7 +96,7 @@ single steps. Packages, for Ubuntu 24.04 or newer:
 sudo apt install git rsync make cmake python3 curl build-essential \
     gcc-13-aarch64-linux-gnu g++-13-aarch64-linux-gnu gcc-aarch64-linux-gnu \
     libc6-dev-arm64-cross device-tree-compiler \
-    parted mtools dosfstools exfatprogs gcc-m68k-linux-gnu qemu-system-arm
+    parted mtools dosfstools exfatprogs gcc-m68k-linux-gnu qemu-system-arm 7zip
 ```
 
 Then, in the source folder:
@@ -105,7 +105,17 @@ Then, in the source folder:
 scripts/build-kernel.sh     # both kernels (PI=3 or PI=4 in front: only one)
 scripts/setup.sh            # Raspberry Pi firmware, once
 scripts/make-image.sh       # SD image into work/out/
+scripts/make-update.sh      # update package next to it (needs the image of the release before in work/out)
 ```
+
+The update package `Pi4000vX.XX-update.7z` brings a card of the release
+before to the new version: copied over the drive PI4000-BOOT, no flashing, the
+user's files and settings stay. It holds the kernels, the initramfs and the
+Pi 500's device tree, and every other boot file that differs from the release
+before (firmware, device trees, overlays) - not `config.txt`, `floppy.txt` or
+the first-start files. If `config.txt` or `floppy.txt` changed, the script
+makes no package: that release needs the full image (`UPDATE_ANYWAY=1` makes
+it anyway).
 
 Nothing here needs root, except installing the packages.
 

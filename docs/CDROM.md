@@ -30,6 +30,19 @@ needs a CD file system and a mount entry `CD0` for it, as for any CD drive.
 Pi4000 does not write onto your Amiga disks by itself, so this is done once
 by you – with a double-click.
 
+### The easiest way: CD0 automatic (v1.48)
+
+**F11 → Drives → CD0 automatic → On**, then Save (restarts). From then on
+Pi4000's own driver mounts `CD0` at every start, with the CD file system
+ODFileSystem built into it – nothing is installed or written on the Amiga's
+disks, and it works with any Workbench and any boot floppy, also the Install
+floppy of a fresh AmigaOS installation. The drive is never booted from.
+
+It is off by default, so an Amiga with its own `CD0` (installed with the
+installer below, or another CD file system) keeps it. With it on, Pi4000's
+`CD0` comes first, and an own `CD0` in `DEVS:DOSDrivers` cannot be mounted
+any more (that name is taken) – switch one of the two off.
+
 ### The easy way: the installer
 
 A new card has the folder **`amiga/hdd/tools/cd-rom`** with everything needed
@@ -51,6 +64,37 @@ with its icon to `DEVS:DOSDrivers` (an existing `CD0` is kept as
 OS 3.9 has one for `scsi.device` unit 2 – it asks for a restart. Afterwards
 the DH drive can go back to "Off". Works with Workbench 3.0, 3.1, 3.2, 3.5
 and 3.9.
+
+### Installing AmigaOS from CD (from the Install floppy)
+
+The simplest way is **CD0 automatic** (above): switch it on, boot the
+Install floppy, and `CD0:` is there.
+
+Without it: on a fresh system there is nothing to install CD0 into yet, and
+CD-ROM-Install would write onto the Install floppy. So for the installation
+mount CD0 just for this session, straight from the `tools` folder – nothing
+is written anywhere:
+
+1. F11 → Drives → a free DH (e.g. DH1) → `[tools]`, then Save (restarts).
+2. Boot the Install floppy (e.g. AmigaOS 3.2's `Install3.2`) and open a Shell.
+3. Type:
+   ```
+   Assign L: tools:cd-rom/L ADD
+   Mount tools:cd-rom/DOSDrivers/CD0
+   ```
+   The `Assign` lets `L:ODFileSystem` be found in the `tools` folder (the
+   68000 build, which runs on every CPU).
+4. Insert the CD image: F11 → Drives → CD0. It shows up as `CD0:` / under its
+   name – install as usual.
+
+After the installation, start the new system and run CD-ROM-Install once
+(above), so that CD0 is there at every start.
+
+This is the same step as on a real Amiga: there, too, the CD0 entry of the
+Install floppy has to be told which controller and unit the CD drive is on.
+With the 3.2 Install floppy that works here as well, without the `tools`
+folder: copy its `CD0` entry and icon to `RAM:`, set the icon's tool types to
+`DEVICE=bmhd.device` and `UNIT=4`, and double-click it there.
 
 ### By hand
 

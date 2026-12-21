@@ -80,6 +80,10 @@ struct netif *bm_net_nif(void) { return wlan_up ? &wlan : 0; }
 uint32_t bm_wlan_ms(void) { static uint32_t t; return t += 10; }
 const uint8_t *bm_wlan_mac(void) { static const uint8_t m[6] = { 0xdc, 0xa6, 0x32, 0x11, 0x22, 0x33 }; return m; }
 const ip_addr_t *dns_getserver(int i) { (void)i; return &dns_a; }
+static uint8_t txf[2048]; static uint32_t txn, n_tx;           /* v1.47: raw frames into the WLAN */
+int bm_wlan_tx(const uint8_t *e, uint32_t n) { memcpy(txf, e, n); txn = n; n_tx++; return 0; }
+extern volatile int bm_anet_lan;
+uint32_t bm_anet_lan_ip(void);
 struct pbuf *pbuf_alloc(int l, u16_t n, int t) { (void)l; (void)t; struct pbuf *p = calloc(1, sizeof *p); p->payload = malloc(n); p->len = p->tot_len = n; return p; }
 void pbuf_take(struct pbuf *p, const void *d, u16_t n) { memcpy(p->payload, d, n); }
 void pbuf_free(struct pbuf *p) { free(p->payload); free(p); }
@@ -358,6 +362,95 @@ int main(int argc, char **argv)
     wr(IOR3 + 36, 0, 4); wr(IOR3 + 76, BUFR + 4096, 4); begin(IOR3, 24, 1);           /* S2_READORPHAN */
     { uint8_t x[46] = {0}; amiga_send(0x86DD, gw, x, 46, 3); }                          /* IPv6: the kernel ignores it */
     check(!replied(IOR3), "IPv6 vom Amiga: kein Echo");
+
+    /* v1.47: a source port below 1024 stays (LPD printers), the Pi's own ports do not */
+    { uint32_t rr[16]; memcpy(rr, R0, sizeof rr); rr[9] = IOR3; rr[14] = devbase; call("AbortIO", devvec(-36), rr); }
+    { uint8_t t[20] = {0}, ip[64]; p16(t, 721); p16(t + 2, 515); t[12] = 0x50; t[13] = 0x02; p16(t + 14, 8192);
+      uint32_t l = mk_ip(ip, 6, 0x0A00020F, 0xC0A80140, t, 20);
+      n_sent = 0; amiga_send(0x0800, gw, ip, l, 3);
+      check(n_sent == 1 && g16(sent + 20) == 721 && ip_ok(sent), "TCP von Port 721 (LPD): Port bleibt 721"); }
+    amiga_read(IOR, 0x0800);
+    { uint8_t t[20] = {0}, e[100]; p16(t, 515); p16(t + 2, 721); t[12] = 0x50; t[13] = 0x12; p16(t + 14, 8192);
+      memset(e, 0, 14); p16(e + 12, 0x0800); uint32_t l = mk_ip(e + 14, 6, 0xC0A80140, ME, t, 20);
+      check(bm_anet_from_wlan(e, l + 14) == 1, "Antwort an Port 721: fuer den Amiga"); }
+    sync_to68k(); run_soft();
+    { const uint8_t *ip = mem + BUFR; check(replied(IOR) && g16(ip + 22) == 721 && ip_ok(ip), "... kommt beim Amiga an Port 721 an"); }
+    { uint8_t t[20] = {0}, ip[64]; p16(t, 445); p16(t + 2, 445); t[12] = 0x50; t[13] = 0x02;
+      uint32_t l = mk_ip(ip, 6, 0x0A00020F, 0xC0A80140, t, 20);
+      n_sent = 0; amiga_send(0x0800, gw, ip, l, 3);
+      check(n_sent == 1 && g16(sent + 20) >= 20000, "TCP von Port 445 (Freigabe des Pi): bekommt einen eigenen Port"); }
+    { uint8_t t[20] = {0}, e[100]; p16(t, 1000); p16(t + 2, 80); t[12] = 0x50; t[13] = 0x02;
+      memset(e, 0, 14); p16(e + 12, 0x0800); uint32_t l = mk_ip(e + 14, 6, 0xC0A80140, ME, t, 20);
+      check(bm_anet_from_wlan(e, l + 14) == 0, "an Port 80: geht an den Pi selbst"); }
+
+    /* v1.47: amiganet=lan - the Amiga's own address in the home network */
+    const uint8_t *pm = bm_wlan_mac();
+    bm_anet_lan = 1; kernel_round();
+    { uint8_t u[8 + 300] = {0}, *b = u + 8, ip[400];
+      p16(u, 68); p16(u + 2, 67); p16(u + 4, 308);
+      b[0] = 1; b[1] = 1; b[2] = 6; p32(b + 4, 0x2468ace0); memcpy(b + 28, mac, 6); p32(b + 236, 0x63825363); b[240] = 53; b[241] = 1; b[242] = 1; b[243] = 255;
+      uint32_t l = mk_ip(ip, 17, 0, 0xffffffffu, u, sizeof u);
+      n_tx = 0; n_sent = 0; amiga_send(0x0800, bc, ip, l, 17);
+      const uint8_t *ti = txf + 14;
+      check(n_tx == 1 && n_sent == 0 && !memcmp(txf + 6, pm, 6) && !memcmp(txf, bc, 6) && (ti[28 + 10] & 0x80) &&
+            !memcmp(ti + 28 + 28, mac, 6) && ip_ok(ti), "Heimnetz: DHCP des Amiga geht roh hinaus, Absender = Pi, Broadcast-Flag, Pruefsumme"); }
+    amiga_read(IOR, 0x0800);
+    { uint8_t u[8 + 300] = {0}, *b = u + 8, e[400];
+      p16(u, 67); p16(u + 2, 68); p16(u + 4, 308);
+      b[0] = 2; b[1] = 1; b[2] = 6; p32(b + 4, 0x2468ace0); p32(b + 16, 0xC0A8014D); memcpy(b + 28, mac, 6); p32(b + 236, 0x63825363);
+      b[240] = 53; b[241] = 1; b[242] = 5; b[243] = 255;
+      memcpy(e, bc, 6); e[6] = 0x11; e[7] = 0x22; e[8] = 0x33; e[9] = 0x44; e[10] = 0x55; e[11] = 0x66; p16(e + 12, 0x0800);
+      uint32_t l = mk_ip(e + 14, 17, DNS, 0xffffffffu, u, sizeof u);
+      check(bm_anet_from_wlan(e, l + 14) == 1 && bm_anet_lan_ip() == 0xC0A8014D, "Heimnetz: DHCP-ACK des Routers geht an den Amiga, Adresse 192.168.1.77"); }
+    sync_to68k(); run_soft();
+    { const uint8_t *ip = mem + BUFR; check(replied(IOR) && g16(ip + 22) == 68 && g32(ip + 28 + 16) == 0xC0A8014D, "... kommt beim Amiga an"); }
+    { uint8_t u[8 + 300] = {0}, *b = u + 8, e[400];          /* the Pi's own lease: not the Amiga's */
+      p16(u, 67); p16(u + 2, 68); p16(u + 4, 308); b[0] = 2; memcpy(b + 28, pm, 6); p32(b + 236, 0x63825363); b[240] = 53; b[241] = 1; b[242] = 5; b[243] = 255;
+      memcpy(e, pm, 6); memset(e + 6, 0x11, 6); p16(e + 12, 0x0800);
+      uint32_t l = mk_ip(e + 14, 17, DNS, ME, u, sizeof u);
+      check(bm_anet_from_wlan(e, l + 14) == 0, "Heimnetz: DHCP-Antwort fuer den Pi bleibt beim Pi"); }
+    amiga_read(IOR, 0x0806);
+    { uint8_t e[60] = {0}, *a = e + 14; memcpy(e, bc, 6); memset(e + 6, 0x11, 6); p16(e + 12, 0x0806);
+      p16(a, 1); p16(a + 2, 0x0800); a[4] = 6; a[5] = 4; p16(a + 6, 1); memset(a + 8, 0x11, 6); p32(a + 14, 0xC0A80140); p32(a + 24, 0xC0A8014D);
+      check(bm_anet_from_wlan(e, 42) == 1, "Heimnetz: ARP-Frage nach 192.168.1.77 geht an den Amiga"); }
+    sync_to68k(); run_soft();
+    check(replied(IOR) && g32(mem + BUFR + 24) == 0xC0A8014D, "... kommt an");
+    { uint8_t a[28] = {0}, d[6]; memset(d, 0x11, 6); p16(a, 1); p16(a + 2, 0x0800); a[4] = 6; a[5] = 4; p16(a + 6, 2); memcpy(a + 8, mac, 6); p32(a + 14, 0xC0A8014D);
+      memset(a + 18, 0x11, 6); p32(a + 24, 0xC0A80140);
+      n_tx = 0; amiga_send(0x0806, d, a, 28, 3);
+      check(n_tx == 1 && !memcmp(txf + 6, pm, 6) && !memcmp(txf + 22, pm, 6) && g32(txf + 28) == 0xC0A8014D, "Heimnetz: ARP-Antwort des Amiga mit der Adresse des Pi"); }
+    amiga_read(IOR, 0x0800);
+    { uint8_t t[20] = {0}, e[100]; p16(t, 4321); p16(t + 2, 30202); t[12] = 0x50; t[13] = 0x02; p16(t + 14, 8192);
+      memcpy(e, pm, 6); memset(e + 6, 0x11, 6); p16(e + 12, 0x0800); uint32_t l = mk_ip(e + 14, 6, 0xC0A80140, 0xC0A8014D, t, 20);
+      check(bm_anet_from_wlan(e, l + 14) == 1, "Heimnetz: TCP von aussen an 192.168.1.77:30202 (ApolloExplorer) geht an den Amiga"); }
+    sync_to68k(); run_soft();
+    { const uint8_t *ip = mem + BUFR; check(replied(IOR) && g16(ip + 22) == 30202 && rd(IOR + 56, 1) == mac[0] && rd(IOR + 61, 1) == mac[5] && ip_ok(ip),
+            "... kommt an, Ziel-Adresse die des Amiga"); }
+    amiga_read(IOR, 0x0800);
+    { uint8_t u[8 + 12] = {0}, e[100]; static const uint8_t mc[6] = { 0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb };
+      p16(u, 5353); p16(u + 2, 5353); p16(u + 4, 20); memcpy(e, mc, 6); memset(e + 6, 0x11, 6); p16(e + 12, 0x0800);
+      uint32_t l = mk_ip(e + 14, 17, 0xC0A80140, 0xE00000FB, u, sizeof u);
+      check(bm_anet_from_wlan(e, l + 14) == 0, "Heimnetz: mDNS geht auch an den Pi"); }
+    sync_to68k(); run_soft();
+    check(replied(IOR) && g16(mem + BUFR + 22) == 5353, "... und an den Amiga");
+    amiga_read(IOR, 0x0800);
+    { uint8_t t[20] = {0}, e[100]; p16(t, 4321); p16(t + 2, 80); t[12] = 0x50; t[13] = 0x02;
+      memcpy(e, pm, 6); memset(e + 6, 0x11, 6); p16(e + 12, 0x0800); uint32_t l = mk_ip(e + 14, 6, 0xC0A80140, ME, t, 20);
+      check(bm_anet_from_wlan(e, l + 14) == 0, "Heimnetz: an die Adresse des Pi: bleibt beim Pi"); }
+    sync_to68k(); run_soft();
+    check(!replied(IOR), "... der Amiga bekommt es nicht");
+    { uint8_t t[20] = {0}, ip[64], d[6]; memset(d, 0x11, 6); p16(t, 30202); p16(t + 2, 4321); t[12] = 0x50; t[13] = 0x12;
+      uint32_t l = mk_ip(ip, 6, 0xC0A8014D, 0xC0A80140, t, 20);
+      n_tx = 0; n_sent = 0; amiga_send(0x0800, d, ip, l, 3);
+      check(n_tx == 1 && n_sent == 0 && !memcmp(txf, d, 6) && !memcmp(txf + 6, pm, 6) && g32(txf + 26) == 0xC0A8014D && ip_ok(txf + 14),
+            "Heimnetz: Antwort des Amiga geht unveraendert hinaus, nur mit der Adresse des Pi"); }
+    { uint8_t x[46] = {0}; n_tx = 0; amiga_send(0x86DD, gw, x, 46, 3); check(n_tx == 0, "Heimnetz: IPv6 bleibt drinnen"); }
+    bm_anet_lan = 0; kernel_round();
+    check(bm_anet_lan_ip() == 0, "zurueck auf 'hinter dem Pi'");
+    { uint32_t rr[16]; memcpy(rr, R0, sizeof rr); rr[9] = IOR; rr[14] = devbase; call("AbortIO", devvec(-36), rr);
+      if (!replied(IOR2)) { rr[9] = IOR2; call("AbortIO", devvec(-36), rr); } }
+    amiga_read(IOR2, 0x0800);                                  /* the readers the next checks expect */
+    wr(IOR3 + 36, 0, 4); wr(IOR3 + 76, BUFR + 4096, 4); begin(IOR3, 24, 1);
 
     /* AbortIO, offline, close */
     { uint32_t rr[16]; memcpy(rr, R0, sizeof rr); rr[9] = IOR2; rr[14] = devbase; call("AbortIO", devvec(-36), rr); }

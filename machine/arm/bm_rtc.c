@@ -75,6 +75,14 @@ static void clamp(struct tm6 *t)
 
 static int h24(void) { return bank1[10] & 1; }
 
+/* v1.47 (issue #19): bank 1 as the chip has it - the bits each register
+   keeps, 0 where there is no register (9 and 12). The Kickstart's
+   battclock.resource tells the RP5C01 from an MSM6242 by writing 5 into
+   register 12 of bank 1: a real RP5C01 reads 0 back. Kept, the 5 made it
+   take the clock for an MSM6242, find none, and AmigaOS had no clock
+   ("SetClock: can't find battery-backed up clock"). */
+static const uint8_t bank1_bits[13] = { 7, 1, 15, 7, 15, 3, 7, 15, 3, 0, 1, 3, 0 };
+
 /* ---- the registers ------------------------------------------------------- */
 
 static uint8_t time_reg(int r)
@@ -170,7 +178,7 @@ void bm_rtc_write(uint32_t addr, int size, uint32_t value)
     if (r >= 14) return;                             /* test, reset */
     switch (mode & 3) {
     case 0:  time_write(r, v); break;
-    case 1:  bank1[r] = v; break;
+    case 1:  bank1[r] = v & bank1_bits[r]; break;
     default: ram[(mode & 3) - 2][r] = v; break;
     }
 }

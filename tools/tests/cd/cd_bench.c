@@ -27,6 +27,8 @@ void *tlsf;
 
 static uint8_t *mem;
 static uint32_t heap = HEAP, fails, oks, n_cause, last_cause, n_intsrv, n_reply;
+#define EXPB    0x12000u                       /* v1.47: expansion.library, for CD0 automatic */
+static uint32_t n_openlib, n_boot, boot_dn, boot_pri, boot_cd, mk_pp;
 static int done;
 
 static uint32_t rd(uint32_t a, int n) { uint32_t v = 0; for (int i = 0; i < n; i++) v = v << 8 | (a + i < MEMSZ ? mem[a + i] : 0); return v; }
@@ -110,7 +112,24 @@ static int illg(int op)
         case -132: case -138: case -120: case -126:                     /* Forbid Permit Disable Enable */
         case -558: case -564: case -570: return 1;                      /* semaphores */
         }
+        if (lvo == -552) { n_openlib++; S(M68K_REG_D0, EXPB); return 1; }   /* OpenLibrary: expansion */
+        if (lvo == -414 || lvo == -636) return 1;                          /* CloseLibrary, CacheClearU */
+        if (lvo == -498) { S(M68K_REG_D0, 0); return 1; }                   /* OpenResource: none */
         printf("!! exec LVO %d not in the bench\n", lvo); fails++;
+        done = 1; m68k_end_timeslice(); return 1;
+    }
+    if (pc > EXPB - 1024 && pc < EXPB) {
+        int lvo = (int)pc - (int)EXPB;
+        switch (lvo) {
+        case -48: S(M68K_REG_D0, alloc(80)); return 1;                  /* AllocConfigDev */
+        case -30: return 1;                                             /* AddConfigDev */
+        case -72: S(M68K_REG_D0, 0); return 1;                          /* FindConfigDev */
+        case -144: { mk_pp = R(M68K_REG_A0); uint32_t dn = alloc(44);     /* MakeDosNode */
+            wr(dn + 40, rd(mk_pp, 4), 4); S(M68K_REG_D0, dn); return 1; }
+        case -36: n_boot++; boot_pri = R(M68K_REG_D0); boot_dn = R(M68K_REG_A0); boot_cd = R(M68K_REG_A1);   /* AddBootNode */
+            S(M68K_REG_D0, 1); return 1;
+        }
+        printf("!! expansion LVO %d not in the bench\n", lvo); fails++;
         done = 1; m68k_end_timeslice(); return 1;
     }
     printf("!! illegal %04x at %08x\n", op, pc); fails++;
@@ -351,6 +370,29 @@ int main(int argc, char **argv)
     { uint32_t r[16]; memcpy(r, R0, sizeof r); r[9] = D; call("vbl", s_vbl, r, 0, NULL); }
     printf("    Cause %u -> %u\n", c1, n_cause);
     check(n_cause == c1 && rd(IO2 + 31, 1) == 0, "TD_REMCHANGEINT: keine Meldung mehr");
+
+    /* v1.47: CD0 automatic - the driver mounts CD0 with its own ODFileSystem */
+    for (int lvo = 6; lvo < 1024; lvo += 6) wr(EXPB - lvo, 0x4afc, 2), wr(EXPB - lvo + 2, 0x4e75, 2);
+    {   uint32_t a[2] = { alloc(8192), 0 }, r[16]; memcpy(r, R0, sizeof r);
+        wr(PAGE + offsetof(struct bmhd_shared, reserved), 0, 4);
+        n_openlib = n_boot = 0;
+        call("dev_init", s_init, r, 2, a);
+        check(n_openlib == 0 && n_boot == 0, "CD0 automatisch aus, keine Laufwerke: nichts angemeldet (wie bisher)"); }
+    {   uint32_t a[2] = { alloc(8192), 0 }, r[16]; memcpy(r, R0, sizeof r);
+        wr(PAGE + offsetof(struct bmhd_shared, reserved), BMHD_OPT_CD0, 4);
+        n_openlib = n_boot = 0;
+        call("dev_init", s_init, r, 2, a);
+        uint32_t nm = rd(mk_pp, 4), seg = rd(boot_dn + 32, 4) << 2;
+        char name[8] = { 0 }; for (int i = 0; i < 4; i++) name[i] = (char)rd(nm + i, 1);
+        check(n_boot == 1 && !strcmp(name, "CD0") && (int32_t)boot_pri == -128 && boot_cd == 0,
+              "CD0 automatisch an: CD0 angemeldet, nie Boot-Laufwerk");
+        check(rd(mk_pp + 8, 4) == BMHD_CD_UNIT && rd(mk_pp + 16 + 4, 4) == 512 && rd(mk_pp + 16 + 64, 4) == 0x43443031,
+              "... Einheit 4, 2048-Byte-Bloecke, Dateisystem CD01");
+        size_t osz; uint8_t *odfs = load_file(ODFS_FILE, &osz);
+        /* the code hunk: after the hunk header (4 + 4 + 4 + 4 + 4 + 4*1) and the HUNK_CODE type and length */
+        check(seg && rd(seg, 4) == 0 && rd(boot_dn + 36, 4) == 0xffffffffu && rd(boot_dn + 20, 4) == 16384 &&
+              !memcmp(mem + seg + 4, odfs + 32, 64), "... ODFileSystem aus dem Treiber geladen (Seglist, Stack, GlobVec)");
+        free(odfs); }
 
     printf("%s: %u ok, %u Fehler\n", fails ? "FAIL" : "PASS", oks, fails);
     return fails ? 1 : 0;

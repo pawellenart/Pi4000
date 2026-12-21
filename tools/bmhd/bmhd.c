@@ -908,6 +908,41 @@ static void mount_folder(struct BMHDDev *d, struct Library *eb, APTR cd, ULONG u
     dbg("[BMHD] folder drive "); dbg(dname); dbg(ui->bootpri <= -128 ? " (not bootable)\n" : "\n");
 }
 
+/* v1.47: CD0 without anything on the Amiga's disks (F11 Drives "CD0
+   automatic"): ODFileSystem from inside this driver, on unit 4, as the
+   entry DOSDrivers/CD0 of tools/cd-rom would mount it. For a fresh
+   installation from CD, from any Install floppy. Never booted from. */
+extern const ULONG odfs_hunks[], odfs_end[];
+static void mount_cd(struct BMHDDev *d, struct Library *eb)
+{
+    if (!(d->mb->reserved[0] & BMHD_OPT_CD0)) return;
+    if (name_used(d->used, d->nused, "CD0")) { dbg("[BMHD] CD0: the name is taken\n"); return; }
+    BPTR seg = load_hunks(odfs_hunks, odfs_end);
+    if (!seg) { dbg("[BMHD] CD0: ODFileSystem did not load\n"); return; }
+    ULONG env[20];
+    memset(env, 0, sizeof env);
+    env[0] = 19; env[1] = 512;                 /* 2048-byte blocks */
+    env[3] = 1; env[4] = 1; env[5] = 1;        /* surfaces, sectors per block, blocks per track */
+    env[11] = 20; env[12] = MEMF_PUBLIC; env[13] = 0x7fffffff; env[14] = 0x7ffffffe;
+    env[15] = (ULONG)-128; env[16] = 0x43443031;   /* CD01 */
+    char *dname = AllocMem(8, MEMF_PUBLIC | MEMF_CLEAR);
+    ULONG *pp = AllocMem(4 * 24, MEMF_PUBLIC | MEMF_CLEAR);
+    if (!dname || !pp) return;
+    dname[0] = 'C'; dname[1] = 'D'; dname[2] = '0';
+    pp[0] = (ULONG)dname; pp[1] = (ULONG)NAME; pp[2] = BMHD_CD_UNIT; pp[3] = 0;
+    for (int k = 0; k < 20; k++) pp[4 + k] = env[k];
+    struct DeviceNode *dn = MakeDosNode(eb, pp);
+    if (!dn) return;
+    dn->dn_SegList = seg;
+    dn->dn_GlobalVec = (BPTR)-1;
+    dn->dn_StackSize = 16384;
+    dn->dn_Priority = 5;
+    AddBootNode(eb, -128, ADNF_STARTPROC, dn, 0);
+    if (d->nused < 16) { d->used[d->nused][0] = 'C'; d->used[d->nused][1] = 'D'; d->used[d->nused][2] = '0'; d->used[d->nused][3] = 0; d->nused++; }
+    d->mounted++;
+    dbg("[BMHD] CD0 mounted (ODFileSystem, unit 4)\n");
+}
+
 /* ---- device entry points (called through stubs.S) ------------------------- */
 
 
@@ -980,7 +1015,7 @@ struct BMHDDev *dev_init(struct BMHDDev *d, BPTR seg)
     net_install(d->mb);              /* v1.43: uaenet.device (net.c) */
     ULONG n = d->mb->units;
     dbg("[BMHD] page at "); dbg_hex(page); dbg(", units "); dbg_hex(n); dbg("\n");
-    if (!n) { d->mb->reserved[1] = 0x8000u; return d; }
+    if (!n && !(d->mb->reserved[0] & BMHD_OPT_CD0)) { d->mb->reserved[1] = 0x8000u; return d; }
     struct Library *eb = OpenLibrary("expansion.library", 36);
     UBYTE *blk = AllocMem(512, MEMF_PUBLIC);
     if (eb && blk) {
@@ -994,6 +1029,7 @@ struct BMHDDev *dev_init(struct BMHDDev *d, BPTR seg)
         for (ULONG u = 0; u < n && u < BMHD_UNITS; u++)
             if (d->mb->unit_info[u].present && (d->mb->unit_info[u].flags & BMHD_UF_FOLDER))
                 mount_folder(d, eb, cd, u);
+        mount_cd(d, eb);                               /* v1.47: after the drives' names */
     }
     if (blk) FreeMem(blk, 512);
     if (eb) CloseLibrary(eb);
