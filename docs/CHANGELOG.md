@@ -4,6 +4,7 @@ Newest version at the top. Each section can be copied as it is into the text of 
 
 ## Not released yet
 
+- **The chosen Kickstart is the one that starts:** two ROMs whose names differ only behind the last dot, such as `kick40068.A1200` and `kick40068.A4000`, were taken for the same file, and after a restart the first one on the card was used, whichever the settings named. Now the full name in `kickstart_rom_file` decides; only when there is no such file does the name without its ending count, as before (`kick31` finds `kick31.rom`). New PC test `test_v146_kickname`. Found on a Pi 500; the code is the same on all models.
 - **Raspberry Pi 500:** tested on the machine: half an hour of sound without dropouts, switching PAL/NTSC in the menu, making hard disk files, and the first start from a new card, also with the v1.44 and v1.45 images; screenshots (Print) work too ([PI500.md](PI500.md)). The separate test card (`pi500-amiga`) now holds only the boot partition, like the normal image. The QEMU test also shows the welcome window.
 - **Raspberry Pi 500, `config.txt`:** `core_freq=250` is now set only for the Pi 3, Zero 2 W and Pi 4, as before for them. Up to v1.45 it stood above the model sections and so also reached the Pi 500, which had been developed and tested without it. Whether it does harm there is not known; this brings the file in line with what was tested.
 
