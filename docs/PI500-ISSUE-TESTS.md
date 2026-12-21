@@ -7,7 +7,7 @@ comes from the [development log](PI500.md#development-log) and the logs of the P
 - **PROVEN**: the issue's case passed on the real Pi 500.
 - **PARTLY**: a related or smaller case passed; the test column says what is missing.
 - **OPEN**: never tried on the Pi 500.
-- **BLOCKED**: needs WLAN, which the Pi 500 kernel does not have yet (stage 5).
+- **BLOCKED**: needed WLAN, which connects on the Pi 500 since 2026-12-21 (stage 5): T12 can now be done.
 
 Result: 11 proven, 1 partly, 1 open, 3 blocked (2026-12-21).
 
@@ -252,6 +252,6 @@ overwrites the log, so **copy it after every test**. Use copies of hard disk fil
 | **T9** Volume | 8 | Anything with music | F11, Sound: 100, 50, 10 %, mute, 100. Set 50 % (100 % is the default and proves nothing), Save, switch off and on |
 | **T10** Monitors | 14 | A second monitor or TV, if possible one that is not 1080p | Start with each; note the resolution and 50 Hz. Then the second HDMI socket (only the first is supported) |
 | **T11** USB sound | 8 (reported with one) | USB sound card, 16 bit 48 kHz | Plug in before the start, choose it in F11, Sound, repeat T9 |
-| **T12** Network | 2, 5, 9, 10 | **Stage 5 first** | WLAN, share, log, big files both ways, then `uaenet.device` on the Amiga |
+| **T12** Network | 2, 5, 9, 10 | WLAN connected | WLAN, share, log, big files both ways, then `uaenet.device` on the Amiga |
 
 T1, T2, T7, T8 and T9 need no installed system and can be done first. T4, T5 and T6 need T3.
