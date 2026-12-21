@@ -293,7 +293,7 @@ The aim is to match the Pi 4 and 400. Details and technical notes:
 | Built-in keyboard, USB mouse, menus | Works |
 | USB hubs, plugging in later, USB sound cards | Not tested yet |
 | HDMI output (720p, 1080p …) in the menu | No effect: the Pi 500's firmware chooses the resolution |
-| WLAN | Works: joins on 5 GHz, file page and network share (small files so far); the Amiga's network is not tested yet |
+| WLAN | **Beta**: connects, and the file page and network share work, but speed varies a lot and big copies broke off on 5 GHz in the only network tried, which may itself be the cause. Check big files after copying ([details](docs/PI500.md#stage-5-wlan)). The Amiga's network is not tested yet |
 | Bluetooth, CRT effects | Not yet |
 | Headphone jack | The Pi 500 has none: sound goes to HDMI |
 
