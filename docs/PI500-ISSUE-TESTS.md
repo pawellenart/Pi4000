@@ -9,7 +9,7 @@ comes from the [development log](PI500.md#development-log) and the logs of the P
 - **OPEN**: never tried on the Pi 500.
 - **BLOCKED**: needs WLAN, which the Pi 500 kernel does not have yet (stage 5).
 
-Result: 10 proven, 2 partly, 1 open, 3 blocked (2026-12-21).
+Result: 11 proven, 1 partly, 1 open, 3 blocked (2026-12-21).
 
 | Issue | Subject | Status | Evidence on the Pi 500 | Test still needed | Pass when |
 |---|---|---|---|---|---|
@@ -26,7 +26,7 @@ Result: 10 proven, 2 partly, 1 open, 3 blocked (2026-12-21).
 | [11](https://github.com/simplemusic-repo/Pi4000/issues/11) | CD images (iso/cue/bin) | **PROVEN**, `.cue` with the fix | `.iso`, `.bin` and `.cue` with `.bin` read without a wrong byte, disc changed while running (T5, 2026-12-21, [logs read](#results)) | None. Audio tracks are not played yet | CD icon appears, files readable, disc change seen |
 | [12](https://github.com/simplemusic-repo/Pi4000/issues/12) | A4000 Kickstarts 3.1, 3.2, 3.2.3 hang | **PROVEN**, 3.2.3 itself not tried | 3.1 (40.68), 3.2 (47.96) and 3.2.2 (47.111) passed with v1.45 on 2026-12-21, [logs read](#results) | 3.2.3 (47.115) when the ROM is available | Each starts, and the log names the A4000 ROM |
 | [13](https://github.com/simplemusic-repo/Pi4000/issues/13) | Amiga Forever ROMs do not start | **OPEN** | Decoding only tested on the PC | T1, with `rom.key` | Log: `decoded with rom.key`; the ROM starts |
-| [14](https://github.com/simplemusic-repo/Pi4000/issues/14) | No picture on a Pi 400 | **PARTLY** | Picture works on one monitor at 1080p, on the socket next to the power socket | T10 | Picture on other monitors; a wrong socket or monitor is documented |
+| [14](https://github.com/simplemusic-repo/Pi4000/issues/14) | No picture on a Pi 400 | **PROVEN** on two monitors, the Pi 400 itself not tried | Raspberry Pi Monitor (1080p) and iiyama G2770QSU (2560x1440), both at 1920x1080, 50 Hz, on the socket next to the power socket (T10, 2026-12-21, [log read](#results)) | None; a TV would be a bonus | Picture on other monitors; a wrong socket or monitor is documented |
 | [15](https://github.com/simplemusic-repo/Pi4000/issues/15) | Pi 500 support, first start from a new card | **PROVEN** | v1.44 and v1.45 on 2026-12-20: data partition made, 50 Hz, sound | None; repeat for each release | As before |
 | [16](https://github.com/simplemusic-repo/Pi4000/issues/16) | Print key saves no picture | **PROVEN** | Correct PNG of a 1920x1080 RTG screen in 32 bit, and of smaller ones (T6, 2026-12-21, [log read](#results)) | None | Correct 1920x1080 PNG |
 
@@ -223,6 +223,16 @@ Kernel from the branch `fix-small-cue` (MD5 `53611d2c...`): the 2048 byte limit 
 - **Passed:** `TestB.cue` chosen in the menu while running, in place of `TestB.bin`. The log shows both tracks (`2 track(s) (2352 data, 2352 audio)`), before it was one.
 - All 44 files copied from it are identical to the originals. `CDDA` with the audio track is there too. As expected the audio cannot be read: the log shows one refused read,
   at the start of the audio track (sector 2813). `Neu2.hdf` is sound (539 files, bitmap valid).
+
+### 2026-12-21: T10, a second monitor
+
+Kernel with v1.48 and the `.cue` fix (MD5 `53611d2c...`). iiyama G-Master G2770QSU, a 2560x1440 monitor, on the socket next to the power socket. Until now all tests
+ran on a Raspberry Pi Monitor (1920x1080).
+
+- **Passed:** the monitor's own menu says `1920x1080 50Hz HDMI` (photo), with the Picasso96 Workbench in 1920x1080 on it. The log has the change to 50 Hz too.
+- 128 seconds in the log, no picture skipped, no dropout of the HDMI sound, clean power-off. In RTG the log counts 59 to 60 pictures a second, as in T6: that is the
+  chipset's count, the HDMI signal stays at 50 Hz.
+- Not tested: a TV, a monitor that cannot do 1080p, the second HDMI socket (not supported). Whether sound was heard was not reported.
 
 ## Tests, in this order
 
