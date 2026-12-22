@@ -132,6 +132,18 @@ int main(int argc, char **argv)
     extern volatile struct bmhd_shared *bm_hd_test_page(void);
     pg = bm_hd_test_page();
     printf("page %x, %u unit(s)\n", a, pg->units);
+    {   /* Amiga resets: two pages in turn, but never one still being worked on */
+        volatile struct bmhd_shared *p[5];
+        p[0] = pg;
+        for (int i = 1; i < 4; i++) { bm_hd_map(0, 0); p[i] = bm_hd_test_page(); }
+        p[2]->state = BMHD_BUSY;
+        bm_hd_map(0, 0); p[4] = bm_hd_test_page();
+        int ok = p[1] != p[0] && p[2] == p[0] && p[3] == p[1] && p[4] != p[2] && p[4] != p[3] &&
+                 p[2]->state == BMHD_BUSY && p[4]->state == BMHD_IDLE && p[4]->magic == BMHD_MAGIC;
+        printf("Amiga resets: %s\n", ok ? "ok" : "FAILED");
+        if (!ok) return 1;
+        pg = p[4];
+    }
     if (!strcmp(argv[1], "cpu")) {                  /* v1.52: C:CPUSpeed, the kernel side */
         int bad = 0;
 #define CPU(r, want, what) do { pg->cpu_req = (r); bm_hd_service(); \

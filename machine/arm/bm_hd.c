@@ -282,12 +282,25 @@ volatile int bm_cd_auto;                 /* v1.47: bm-amiga.ini cd0auto=on (bm_c
 uint32_t bm_hd_map(uint32_t map_base, uint32_t off)
 {
     uint32_t size = (sizeof(struct bmhd_shared) + 4095u) & ~4095u;
-    void *mem = tlsf_malloc_aligned(tlsf, size, 4096);
+    /* Pi4000: at every Amiga reset. Two pages in turn, not a new one each time
+       (that memory never came back) and not the same one: core 2 may still be
+       working on a request from before the reset, and its answer must not
+       land in the new page. One it is still busy with after a whole further
+       start (a card that hangs) is given up. */
+    static void *mine[2];
+    static int turn;
+    turn ^= 1;
+    if (mine[turn] && ((volatile struct bmhd_shared *)mine[turn])->state == BMHD_BUSY) mine[turn] = NULL;
+    int fresh = !mine[turn];
+    void *mem = fresh ? tlsf_malloc_aligned(tlsf, size, 4096) : mine[turn];
     if (!mem) { kprintf("[BM-HD] no memory for the page\n"); return 0; }
     uintptr_t phys = mmu_virt2phys((uintptr_t)mem);
     if (phys == (uintptr_t)-1) return 0;
-    arm_flush_cache((uintptr_t)mem, size);
-    mmu_map(phys, (uintptr_t)mem, size, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_UNCACHED, 0);
+    if (fresh) {
+        arm_flush_cache((uintptr_t)mem, size);
+        mmu_map(phys, (uintptr_t)mem, size, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_UNCACHED, 0);
+        mine[turn] = mem;
+    }
     mmu_map(phys, map_base + off, size, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_UNCACHED, 0);
     __asm__ volatile("dsb ish; isb" ::: "memory");
     volatile struct bmhd_shared *s = mem;

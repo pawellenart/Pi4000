@@ -5,6 +5,7 @@ Newest version at the top. Each section can be copied as it is into the text of 
 ## v1.53
 
 - **Chip RAM speed in the menu** (issue #24): F11 → System → **Chip RAM speed**: *Real (7 MHz)* - the default, as on a real A4000 - or *Fast*. With *Real*, every access of the CPU to Chip RAM waits for the A4000's 7 MHz bus, as before. Programs that work a lot in Chip RAM crawl then: unpacking with Amelinium made 828,373 such accesses in one log interval, `lha x` in the Shell about 4,000. *Fast* does not hold the CPU back, like Amiberry and WinUAE; timing-sensitive games and demos may then run differently, so it is off unless chosen. Saved in `amiga/dat/bm-amiga.ini` as `chipspeed=real|fast`. Not yet tested on a Pi: how much faster Amelinium becomes is open - each access still goes through Pi4000, only the 7 MHz wait is gone.
+- **Many Amiga resets no longer use up the memory (all models):** each reset of the Amiga lost about 470 KB of Pi4000's own memory. After a while no other floppy could be put in, and then the Amiga started wrongly; a Pi 500 hung after that. Now the same memory is used again at every reset. Found on a Pi 500; the same code runs on the Pi 3 and 4. The log shows the free memory at each Amiga start.
 
 ## v1.52
 
