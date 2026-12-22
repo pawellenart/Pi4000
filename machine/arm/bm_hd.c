@@ -282,12 +282,25 @@ volatile int bm_cd_auto;                 /* v1.47: bm-amiga.ini cd0auto=on (bm_c
 uint32_t bm_hd_map(uint32_t map_base, uint32_t off)
 {
     uint32_t size = (sizeof(struct bmhd_shared) + 4095u) & ~4095u;
-    void *mem = tlsf_malloc_aligned(tlsf, size, 4096);
+    /* Pi4000: at every Amiga reset. Two pages in turn, not a new one each time
+       (that memory never came back) and not the same one: core 2 may still be
+       working on a request from before the reset, and its answer must not
+       land in the new page. One it is still busy with after a whole further
+       start (a card that hangs) is given up. */
+    static void *mine[2];
+    static int turn;
+    turn ^= 1;
+    if (mine[turn] && ((volatile struct bmhd_shared *)mine[turn])->state == BMHD_BUSY) mine[turn] = NULL;
+    int fresh = !mine[turn];
+    void *mem = fresh ? tlsf_malloc_aligned(tlsf, size, 4096) : mine[turn];
     if (!mem) { kprintf("[BM-HD] no memory for the page\n"); return 0; }
     uintptr_t phys = mmu_virt2phys((uintptr_t)mem);
     if (phys == (uintptr_t)-1) return 0;
-    arm_flush_cache((uintptr_t)mem, size);
-    mmu_map(phys, (uintptr_t)mem, size, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_UNCACHED, 0);
+    if (fresh) {
+        arm_flush_cache((uintptr_t)mem, size);
+        mmu_map(phys, (uintptr_t)mem, size, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_UNCACHED, 0);
+        mine[turn] = mem;
+    }
     mmu_map(phys, map_base + off, size, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_UNCACHED, 0);
     __asm__ volatile("dsb ish; isb" ::: "memory");
     volatile struct bmhd_shared *s = mem;
@@ -757,10 +770,37 @@ static int32_t fs_rename(int un, uint32_t k1, const char *n1, uint32_t k2, const
 }
 
 volatile uint64_t bm_hd_last_req;     /* when the Amiga last used a drive (switching off) */
+/* v1.52: C:CPUSpeed. A speed set from the Amiga remembers the one before
+   (once), RESTORE goes back to it. Changed in the menu in between: the menu
+   wins, there is nothing to go back to. */
+static int cpu_saved = -1, cpu_set = -1;
+static void cpu_service(volatile struct bmhd_shared *s)
+{
+    extern int bm_cpu_speed_get(void), bm_cpu_speed_set(int i);
+    int cur = bm_cpu_speed_get();
+    if (cpu_saved >= 0 && cur != cpu_set) cpu_saved = -1;          /* the menu changed it */
+    uint32_t r = s->cpu_req;
+    if (r) {
+        __asm__ volatile("dmb ish" ::: "memory");
+        if (r == BMHD_CPU_RESTORE) {
+            if (cpu_saved >= 0) bm_cpu_speed_set(cpu_saved);
+            cpu_saved = -1;
+        } else if (bm_cpu_speed_set((int)r - 1) == 0) {
+            if (cpu_saved < 0) cpu_saved = cur;
+            cpu_set = (int)r - 1;
+        }
+        cur = bm_cpu_speed_get();
+    }
+    uint32_t c = (uint32_t)cur | (cpu_saved >= 0 ? BMHD_CPU_SAVED : 0u);
+    if (s->cpu_cur != c) s->cpu_cur = c;
+    if (r) { __asm__ volatile("dmb ish" ::: "memory"); s->cpu_req = 0; }
+}
+
 void bm_hd_service(void)
 {
     volatile struct bmhd_shared *s = __atomic_load_n(&page, __ATOMIC_ACQUIRE);
     if (!s) return;
+    cpu_service(s);
     {   uint32_t o = bm_cd_auto ? BMHD_OPT_CD0 : 0u;   /* v1.47: a menu change, for the next Amiga start */
         if (s->reserved[0] != o) s->reserved[0] = o; }
     if (s->state != BMHD_REQ) { bm_cd_poll(); return; }   /* v1.42: a disc change, between requests */
