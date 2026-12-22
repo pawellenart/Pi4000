@@ -20,10 +20,10 @@
   only files in `amiga/rom`, `adf`, `hdf`, `hdd` and `config` can be added,
   changed and deleted; a mounted HDF and an inserted floppy are locked. An
   interrupted upload leaves an incomplete file. Not much tested yet.
-- **WLAN on the Raspberry Pi 500 (beta):** it works, 100 MB copies passed
-  on 2.4 and 5 GHz in a reliable network. In a poor network big copies broke
-  off: check big files there after copying. The Amiga's network is not tested
-  there yet ([details](docs/PI500.md#stage-5-wlan)).
+- **WLAN on the Raspberry Pi 500:** in a poor network big copies broke off:
+  check big files there after copying. In a good one 100 MB copies passed on
+  2.4 and 5 GHz. The Amiga's own network is not tested there yet
+  ([details](docs/PI500.md#stage-5-wlan)).
 - **Network share (since v1.28, new):** SMB 2.1 with sign-in (any user name,
   password `amiga`, changeable with `smb_password=` in `amiga/dat/wlan.txt`).
   Windows 11 demands the sign-in, "guest" does not work there. No SMB 1, no
