@@ -289,6 +289,24 @@ void aga_virtual_pad_buttons(int port,uint32_t buttons)
  if(port==1 && (buttons&2u))mask|=0x4000u;
  if(port==1 && (buttons&4u))mask|=0x1000u;
  __atomic_store_n(&frf_pad_potgor[port],mask,__ATOMIC_RELEASE);
+ /* v1.50: the first pad also works the F11 menu - its menu button
+    (F11 -> Controller) opens it, then stick, fire (choose), button 2 (back);
+    the menu button closes it. The game sees nothing of it meanwhile. */
+ {
+    extern volatile int bm_pad_port1, bm_pad_menu_held;
+    if(port==(bm_pad_port1?0:1)){
+        uint16_t j=__atomic_load_n(&frf_joydat[port],__ATOMIC_ACQUIRE);
+        int l=!!(j&0x0200u),r=!!(j&0x0002u),u=l^!!(j&0x0100u),d=r^!!(j&0x0001u);
+        int in=(u?OSDI_UP:0)|(d?OSDI_DOWN:0)|(l?OSDI_LEFT:0)|(r?OSDI_RIGHT:0)
+              |((buttons&1u)?OSDI_A:0)|((buttons&2u)?OSDI_B:0)|(bm_pad_menu_held?OSDI_SEL:0);
+        aga_osd_input(in);
+        if(aga_osd_hide){                         /* the menu has the pad */
+            __atomic_store_n(&frf_joydat[port],0,__ATOMIC_RELEASE);
+            __atomic_fetch_and(&frf_fire_bits,(uint8_t)~(1u<<port),__ATOMIC_ACQ_REL);
+            __atomic_store_n(&frf_pad_potgor[port],0,__ATOMIC_RELEASE);
+        }
+    }
+ }
 }
 void aga_virtual_mouse_update(int dx, int dy, unsigned buttons)
 {
@@ -4322,4 +4340,33 @@ void aga_lowchip_watch(void)
         shown++;
         copy[i] = v;
     }
+}
+
+/* v1.50 (issue #21): the board's serial number from the firmware's device
+   tree - for an Ethernet address of the Amiga that is its own and the same
+   at every start. /system linux,serial (8 bytes), else /serial-number (hex
+   text); 0 = none. */
+uint32_t bm_board_serial(void)
+{
+    of_node_t *n = dt_find_node("/system");
+    of_property_t *p = n ? dt_find_property(n, "linux,serial") : 0;
+    if (p && p->op_length >= 8) {
+        const uint8_t *v = (const uint8_t *)p->op_value;
+        uint32_t s = (uint32_t)v[4] << 24 | (uint32_t)v[5] << 16 | (uint32_t)v[6] << 8 | v[7];
+        if (s) return s;
+    }
+    n = dt_find_node("/");
+    p = n ? dt_find_property(n, "serial-number") : 0;
+    if (p && p->op_length > 0) {
+        const char *t = (const char *)p->op_value;
+        uint32_t s = 0;
+        for (uint32_t i = 0; i < p->op_length && t[i]; i++) {
+            char c = t[i];
+            uint32_t d = c >= '0' && c <= '9' ? (uint32_t)(c - '0') : c >= 'a' && c <= 'f' ? (uint32_t)(c - 'a' + 10)
+                       : c >= 'A' && c <= 'F' ? (uint32_t)(c - 'A' + 10) : 16u;
+            if (d < 16) s = s << 4 | d;
+        }
+        if (s) return s;
+    }
+    return 0;
 }

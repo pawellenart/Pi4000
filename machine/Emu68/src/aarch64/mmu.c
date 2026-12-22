@@ -299,6 +299,20 @@ void mmu_init()
                 }
             }
 
+            /* Pi4000 v1.49 (issue #14): everything carved off the top of the
+               low block below - VC4 framebuffer, unicam, chip RAM, the output
+               frames - sits on 2 MB boundaries only if that top does. Some
+               Pi 400 firmware reports it 1 MB lower (0x3df00000): chip RAM
+               and frames then sat on odd megabytes and the HVS showed only
+               the background colour. Round the top down to 2 MB first - a
+               no-op where it is aligned already, 1 MB less RAM where not. */
+            if ((vid_memory != 0 || unicam_size != 0 || aga_chip_size != 0) && addr + size <= 0x40000000 &&
+                ((addr + size) & 0x1fffff)) {
+                kprintf("[BOOT] low RAM ends at %p - rounded down to 2 MB\n", (void *)(addr + size));
+                size = ((addr + size) & ~(uintptr_t)0x1fffff) - addr;
+                update_needed = 1;
+            }
+
             if (vid_memory != 0 && vid_base == 0) {
                 if (addr + size <= 0x40000000) {
                     size -= (vid_memory + 2) << 20;

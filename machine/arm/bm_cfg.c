@@ -86,6 +86,8 @@ volatile int bm_pad_fire = 1, bm_pad_fire2 = 2, bm_pad_up, bm_pad_auto, bm_pad_r
 /* v1.44: Right Ctrl goes to the Amiga as the right Amiga key (ini rctrl=amiga) */
 volatile int bm_rctrl_ramiga;
 volatile uint32_t bm_pad_raw;             /* buttons held on the first pad, for learning */
+volatile int bm_pad_menu;                 /* v1.50: the first pad's button that opens the F11 menu, 0 none */
+volatile int bm_pad_menu_held;            /* ...held now */
 static int    floppy_turbo = 1;
 volatile int  osd_hd_rescan_req;          /* a new .hdf: the DHn lists read amiga/hdf again */
 static int    stereo_i;
@@ -846,9 +848,9 @@ static void card_load(void)
 #ifdef AGA_PI5
         audio_jack = 0;                 /* the Pi 500 has no jack */
 #endif
-        {   static const char *const k[7] = { "pad_fire", "pad_fire2", "pad_up", "pad_auto", "pad_rate", "pad_port", "kb_auto" };
-            volatile int *v[7] = { &bm_pad_fire, &bm_pad_fire2, &bm_pad_up, &bm_pad_auto, &bm_pad_rate, &bm_pad_port1, &bm_kb_auto };
-            for (int i = 0; i < 7; i++) {
+        {   static const char *const k[8] = { "pad_fire", "pad_fire2", "pad_up", "pad_auto", "pad_rate", "pad_port", "kb_auto", "pad_menu" };
+            volatile int *v[8] = { &bm_pad_fire, &bm_pad_fire2, &bm_pad_up, &bm_pad_auto, &bm_pad_rate, &bm_pad_port1, &bm_kb_auto, &bm_pad_menu };
+            for (int i = 0; i < 8; i++) {
                 kv_get(ini_text, k[i], c, sizeof c);
                 if (!c[0]) continue;
                 int n = 0;
@@ -1864,6 +1866,8 @@ uint32_t bm_pad_map(uint32_t raw, int first, int *up, int *autof)
     if (f2 > 0) used |= 1u << (f2 - 1);
     if (ju > 0) used |= 1u << (ju - 1);
     if (au > 0) used |= 1u << (au - 1);
+    if (bm_pad_menu > 0) used |= 1u << (bm_pad_menu - 1);       /* v1.50: the menu's button is nothing else */
+    if (first) bm_pad_menu_held = HELD(bm_pad_menu);
     if ((raw & ~used) & 4u && !(used & 4u)) l |= 4u;           /* button 3: fire 3 as before, when free */
     *up = HELD(ju);
     *autof = HELD(au);
@@ -2116,9 +2120,9 @@ int bm_osd_save_restart(const int disp[BMD_N])
         itoa_s(b, bm_mouse_pct); kv_set(ini_text, &ini_len, 4096, "maus", b);
         kv_set(ini_text, &ini_len, 4096, "filter", afilter == 1 ? "a500" : afilter == 2 ? "a1200" : "off"); }
     {   char b[16];
-        static const char *const k[5] = { "pad_fire", "pad_fire2", "pad_up", "pad_auto", "pad_rate" };
-        volatile int *v[5] = { &bm_pad_fire, &bm_pad_fire2, &bm_pad_up, &bm_pad_auto, &bm_pad_rate };
-        for (int i = 0; i < 5; i++) { itoa_s(b, *v[i]); kv_set(ini_text, &ini_len, 4096, k[i], b); }
+        static const char *const k[6] = { "pad_fire", "pad_fire2", "pad_up", "pad_auto", "pad_rate", "pad_menu" };
+        volatile int *v[6] = { &bm_pad_fire, &bm_pad_fire2, &bm_pad_up, &bm_pad_auto, &bm_pad_rate, &bm_pad_menu };
+        for (int i = 0; i < 6; i++) { itoa_s(b, *v[i]); kv_set(ini_text, &ini_len, 4096, k[i], b); }
         kv_set(ini_text, &ini_len, 4096, "pad_port", bm_pad_port1 ? "port1" : "port2");
         kv_set(ini_text, &ini_len, 4096, "kb_auto", bm_kb_auto ? "on" : "off");
         kv_set(ini_text, &ini_len, 4096, "rctrl", bm_rctrl_ramiga ? "amiga" : "ctrl");

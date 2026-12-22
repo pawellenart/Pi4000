@@ -78,6 +78,7 @@ static ip4_addr_t dns_a = { 0 };
 static uint8_t sent[2048]; static uint32_t sent_n, sent_dst, n_sent;
 struct netif *bm_net_nif(void) { return wlan_up ? &wlan : 0; }
 uint32_t bm_wlan_ms(void) { static uint32_t t; return t += 10; }
+uint32_t bm_board_serial(void) { return 0x10a1b2c3u; }   /* v1.50: the Amiga's address comes from it */
 const uint8_t *bm_wlan_mac(void) { static const uint8_t m[6] = { 0xdc, 0xa6, 0x32, 0x11, 0x22, 0x33 }; return m; }
 const ip_addr_t *dns_getserver(int i) { (void)i; return &dns_a; }
 static uint8_t txf[2048]; static uint32_t txn, n_tx;           /* v1.47: raw frames into the WLAN */
@@ -259,7 +260,7 @@ int main(int argc, char **argv)
       check(begin(IOW, 9, 1) == 0 && rd(q + 4, 4) == 32 && rd(q + 16, 2) == 48 && rd(q + 18, 2) == 1500 && rd(q + 24, 4) == 1, "S2_DEVICEQUERY: Ethernet, 1500"); }
     uint8_t mac[6];
     begin(IOW, 10, 1); for (int i = 0; i < 6; i++) mac[i] = (uint8_t)rd(IOW + 56 + i, 1);
-    check(mac[0] == 0x02 && mac[2] == 0x32 && rd(IOW + 40, 1) == 0x02, "S2_GETSTATIONADDRESS");
+    check(mac[0] == 0x02 && mac[1] == 0x50 && mac[2] == 0x10 && mac[5] == 0xc3 && rd(IOW + 40, 1) == 0x02, "S2_GETSTATIONADDRESS: 02:50 + Seriennummer des Boards");
     { uint8_t d[64] = {0}; check(amiga_send(0x0800, mac, d, 40, 3) == 4, "CMD_WRITE vor CONFIGINTERFACE: BAD_STATE"); }
     for (int i = 0; i < 6; i++) wr(IOW + 40 + i, mac[i], 1);
     check(begin(IOW, 11, 1) == 0, "S2_CONFIGINTERFACE");
@@ -394,6 +395,13 @@ int main(int argc, char **argv)
       const uint8_t *ti = txf + 14;
       check(n_tx == 1 && n_sent == 0 && !memcmp(txf + 6, pm, 6) && !memcmp(txf, bc, 6) && (ti[28 + 10] & 0x80) &&
             !memcmp(ti + 28 + 28, mac, 6) && ip_ok(ti), "Heimnetz: DHCP des Amiga geht roh hinaus, Absender = Pi, Broadcast-Flag, Pruefsumme"); }
+    { uint8_t u[8 + 300] = {0}, *b = u + 8, e[400];          /* v1.50: the Pi's own address offered: not taken */
+      p16(u, 67); p16(u + 2, 68); p16(u + 4, 308);
+      b[0] = 2; b[1] = 1; b[2] = 6; p32(b + 16, ME); memcpy(b + 28, mac, 6); p32(b + 236, 0x63825363);
+      b[240] = 53; b[241] = 1; b[242] = 5; b[243] = 255;
+      memcpy(e, bc, 6); memset(e + 6, 0x11, 6); p16(e + 12, 0x0800);
+      uint32_t l = mk_ip(e + 14, 17, DNS, 0xffffffffu, u, sizeof u);
+      check(bm_anet_from_wlan(e, l + 14) == 1 && bm_anet_lan_ip() == 0, "Heimnetz: die Adresse des Pi wird dem Amiga nie gegeben"); }
     amiga_read(IOR, 0x0800);
     { uint8_t u[8 + 300] = {0}, *b = u + 8, e[400];
       p16(u, 67); p16(u + 2, 68); p16(u + 4, 308);

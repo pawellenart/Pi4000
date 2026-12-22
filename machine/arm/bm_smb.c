@@ -990,6 +990,36 @@ static uint32_t dir_entry(uint8_t *d, uint32_t room, int cls, const char *name, 
     return len;
 }
 
+/* v1.50 (issue #21): a file's ID, the same at every listing and in
+   QUERY_INFO - a hash of its path (lower case, FAT does not tell case
+   apart). It was its place in the listing: when the Amiga wrote into a
+   folder the places moved, the Finder took one file for another, and files
+   came and went every second. */
+static uint64_t smb_fid(const char *path, const char *name)
+{
+    uint64_t hsh = 1469598103934665603ull;
+    for (int pass = 0; pass < 2; pass++) {
+        const char *q = pass ? name : path;
+        if (!q) continue;
+        if (pass) { hsh ^= '/'; hsh *= 1099511628211ull; }
+        for (; *q; q++) {
+            unsigned char ch = (unsigned char)*q;
+            if (ch >= 'A' && ch <= 'Z') ch = (unsigned char)(ch + 32);
+            hsh ^= ch; hsh *= 1099511628211ull;
+        }
+    }
+    hsh &= 0x7fffffffffffffffull;            /* never 0 or -1 */
+    return hsh ? hsh : 1;
+}
+static uint64_t smb_fid_parent(const char *path)
+{
+    char p[300];
+    strncpy(p, path, sizeof p - 1); p[sizeof p - 1] = 0;
+    char *sl = strrchr(p, '/');
+    if (sl && strcmp(path, "amiga")) *sl = 0;  /* the root's parent: the root */
+    return smb_fid(p, 0);
+}
+
 static const char *const root_names[8] = { "rom", "adf", "hdf", "hdd", "iso", "config", "sys", "scr" };
 
 static uint32_t do_query_directory(ctx_t *x)
@@ -1043,7 +1073,8 @@ static uint32_t do_query_directory(ctx_t *x)
         if (!wild(pat, nm)) { h->pos++; continue; }
         uint32_t at = (used + 7) & ~7u;
         if (at > outmax) break;
-        uint32_t n = dir_entry(d + at, outmax - at, cls, nm, dir, sz, mt, (uint64_t)h->pos + 0x1000);
+        uint64_t id = h->pos == 0 ? smb_fid(h->path, 0) : h->pos == 1 ? smb_fid_parent(h->path) : smb_fid(h->path, nm);
+        uint32_t n = dir_entry(d + at, outmax - at, cls, nm, dir, sz, mt, id);
         if (!n) break;
         if (count) p32(d + last, at - last);
         last = at; used = at + n; count++;
@@ -1087,7 +1118,7 @@ static uint32_t do_query_info(ctx_t *x)
         switch (cls) {
         case 4: put_times(d, ft); p32(d + 32, at); n = 40; break;
         case 5: p64(d, alloc); p64(d + 8, sz); p32(d + 16, 1); d[20] = (uint8_t)h->del; d[21] = (uint8_t)dir; n = 24; break;
-        case 6: p64(d, (uint64_t)(h - x->c->h) + 0x100); n = 8; break;
+        case 6: p64(d, h->kind == 3 ? (uint64_t)(h - x->c->h) + 0x100 : smb_fid(h->path, 0)); n = 8; break;
         case 7: n = 4; break;
         case 8: p32(d, h->access); n = 4; break;
         case 14: n = 8; break;
@@ -1096,7 +1127,7 @@ static uint32_t do_query_info(ctx_t *x)
         case 18: {
             put_times(d, ft); p32(d + 32, at);
             p64(d + 40, alloc); p64(d + 48, sz); p32(d + 56, 1); d[60] = (uint8_t)h->del; d[61] = (uint8_t)dir;
-            p64(d + 64, (uint64_t)(h - x->c->h) + 0x100);
+            p64(d + 64, h->kind == 3 ? (uint64_t)(h - x->c->h) + 0x100 : smb_fid(h->path, 0));
             p32(d + 76, h->access);
             uint32_t l = (uint32_t)u16_len(nm);
             p32(d + 96, l);
