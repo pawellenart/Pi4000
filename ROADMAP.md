@@ -12,6 +12,10 @@ release notes and disappear from here.
   mouse work through Pi4000's own xHCI driver for the VL805; other device
   classes are not tested there yet.
 
+- **Raspberry Pi 500: two Bluetooth controllers for two players** – Bluetooth
+  is a beta there and takes one controller only. Planned: a second one, each
+  with its own Amiga joystick port.
+
 ## Later
 
 - **USB storage (SSD, stick) as a drive for the Amiga** – first as an extra

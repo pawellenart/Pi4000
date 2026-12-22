@@ -20,10 +20,15 @@
   only files in `amiga/rom`, `adf`, `hdf`, `hdd` and `config` can be added,
   changed and deleted; a mounted HDF and an inserted floppy are locked. An
   interrupted upload leaves an incomplete file. Not much tested yet.
-- **WLAN on the Raspberry Pi 500 (beta):** it works, but needs more tests in a
-  better network. Speed varies a lot, and big copies broke off on 5 GHz in the
-  only network tried, which may itself be the cause. Check big files after
-  copying. The Amiga's network is not tested there yet
+- **Bluetooth on the Raspberry Pi 500 (beta): one controller only.** While one
+  is connected, a second one is refused and the menu says "only one
+  controller". To change over, switch the first one off and wait up to half a
+  minute. Two controllers for two players are on the [roadmap](ROADMAP.md).
+  Tried with one PS4-type controller, for 10 minutes of play at most
+  ([details](docs/PI500.md#stage-5-bluetooth)).
+- **WLAN on the Raspberry Pi 500:** in a poor network big copies broke off:
+  check big files there after copying. In a good one 100 MB copies passed on
+  2.4 and 5 GHz. The Amiga's own network is not tested there yet
   ([details](docs/PI500.md#stage-5-wlan)).
 - **Network share (since v1.28, new):** SMB 2.1 with sign-in (any user name,
   password `amiga`, changeable with `smb_password=` in `amiga/dat/wlan.txt`).

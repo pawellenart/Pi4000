@@ -129,7 +129,13 @@ typedef struct { uint8_t addr[6]; uint8_t key[16]; uint8_t type; char name[32]; 
 static lkey_t keys[MAXKEY];
 static int nkeys, keys_loaded, keys_dirty;
 
+/* The Pi 500 takes one controller only (beta). Two of them, each with its own
+   Amiga port, are on the roadmap: docs/PI500.md, "Ideas for later". */
+#ifdef AGA_PI5
+#define MAXCONN 1
+#else
 #define MAXCONN 4
+#endif
 enum { PAD_UNKNOWN, PAD_DS4, PAD_SWITCH };
 typedef struct {
     int      used;
@@ -547,6 +553,14 @@ static conn_t *conn_new(const uint8_t *a)
         return &conns[i];
     }
     return NULL;
+}
+
+/* no room for one more controller: the menu says so for 5 seconds */
+static volatile uint64_t full_t;
+static void conn_full(const char *who)
+{
+    kprintf("[BT] %s refused: only %d controller(s) at once\n", who, MAXCONN);
+    full_t = now_ms() + 5000;
 }
 
 static void acl_send(conn_t *c, uint16_t cid, const uint8_t *p, int n)
@@ -1080,6 +1094,8 @@ static void on_event(const uint8_t *e, int n)
             if (op == cmd_wait) { cmd_status = p[0]; cmd_wait = 0; cmd_done = 1; }
             if (p[0]) kprintf("[BT] command %04x: status %02x\n", op, p[0]);
             if (op == 0x0401 && p[0]) scanning = 0;
+            if (op == 0x0409 && p[0])             /* it came and went: free its place */
+                for (int i = 0; i < MAXCONN; i++) if (conns[i].used && !conns[i].outgoing && conns[i].handle == 0xffff) conns[i].used = 0;
             if (op == 0x0405 && p[0]) {
                 say("Verbinden abgelehnt", "connect refused", p[0]);
                 for (int i = 0; i < MAXCONN; i++) if (conns[i].used && conns[i].outgoing && conns[i].handle == 0xffff) conns[i].used = 0;
@@ -1135,7 +1151,7 @@ static void on_event(const uint8_t *e, int n)
         memcpy(r, a, 6); r[6] = 0x00;            /* we become master */
         char t[20]; addr_text(t, a);
         if (p[9] == 0x01 && conn_new(a)) { cmd(0x0409, r, 7); kprintf("[BT] %s wants to connect\n", t); }
-        else { uint8_t rj[7]; memcpy(rj, a, 6); rj[6] = 0x0d; cmd(0x040a, rj, 7); }
+        else { uint8_t rj[7]; memcpy(rj, a, 6); rj[6] = 0x0d; cmd(0x040a, rj, 7); if (p[9] == 0x01) conn_full(t); }
         break;
     }
     case 0x03: {                                  /* connection complete */
@@ -1660,7 +1676,7 @@ static void bm_bt_menu_service(void)
                 cmd(0x0405, p, 13);
                 kprintf("[BT] pairing with \"%s\"\n", c->name);
                 say("verbindet...", "connecting...", -1);
-            }
+            } else conn_full(found[i].name[0] ? found[i].name : "controller");
         }
     }
     if (req_forget) {
@@ -1681,6 +1697,7 @@ void bm_bt_status(char *o, int en)
     case ST_READY: {
         int nc = 0;
         for (int i = 0; i < MAXCONN; i++) if (conns[i].used && conns[i].handle != 0xffff) nc++;
+        if (full_t > now_ms()) { s = MAXCONN == 1 ? (en ? "only one controller" : "nur ein Controller") : (en ? "too many controllers" : "zu viele Controller"); break; }
         if (nc) {
             for (int i = 0; i < MAXCONN; i++) if (conns[i].used && conns[i].handle != 0xffff) {
                 const char *n = conns[i].name[0] ? conns[i].name : "?";

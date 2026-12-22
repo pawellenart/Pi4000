@@ -180,7 +180,8 @@ The ones most people need:
 - **PAL or NTSC:** F11 → System → Video standard.
 - **Sound:** F11 → Sound → Sound output: HDMI, headphone jack (Pi 3 only) or a
   USB sound card (Pi 4 and 400).
-- **Controllers:** F11 → Bluetooth → Search controllers. USB controllers work on
+- **Controllers:** F11 → Bluetooth → Search controllers. On the Pi 500 this is a
+  [beta](../README.md#raspberry-pi-500) and takes one controller only. USB controllers work on
   the Pi 3. Without one: F11 → Controller → Keyboard joystick.
 - **WLAN** (on the Pi 500 a [beta](../README.md#raspberry-pi-500)): F11 → WLAN:
   switch it on, choose the network, enter the password (WPA2). Afterwards you can copy ROMs, floppies and disks from the PC:

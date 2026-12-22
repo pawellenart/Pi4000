@@ -80,7 +80,7 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
   scanlines, CRT mask, flicker fixer, brightness, gamma
 - USB keyboard and mouse with wheel (Pi 3, Pi 4/400), USB controllers (Pi 3)
 - Pair Bluetooth controllers (F11 → Bluetooth); paired ones connect by
-  themselves on the next start
+  themselves on the next start (on the Pi 500 a beta, one controller only)
 - **WLAN** (F11 → WLAN): pick a network from the list, enter the password
   (WPA2), done. Then files can be uploaded from a PC, Mac, tablet or phone in the
   browser to `amiga/rom`, `adf`, `hdf`, `hdd`, `iso`, `config` and `scr` (`http://pi4000.local`,
@@ -278,7 +278,8 @@ default applies.
   USB keyboard and mouse, Bluetooth controllers, WLAN, HDMI sound and USB sound
   cards; USB gamepads and USB sticks are not tested there yet
 - **Raspberry Pi 500** – supported since v1.44, with a kernel of its own
-  (chosen automatically); Bluetooth controllers work, WLAN is a beta; see below
+  (chosen automatically); WLAN is a beta, and so is Bluetooth, for one
+  controller only; see below
 
 ### Raspberry Pi 500
 
@@ -299,7 +300,7 @@ The aim is to match the Pi 4 and 400. Details and technical notes:
 | USB hubs, plugging in later, USB sound cards | Not tested yet |
 | HDMI output (720p, 1080p …) in the menu | No effect: the Pi 500's firmware chooses the resolution |
 | WLAN | **Beta**: it works, but needs more tests in a better network. It connects, and the file page and network share work, but speed varies a lot and big copies broke off on 5 GHz in the only network tried, which may itself be the cause. Check big files after copying ([details](docs/PI500.md#stage-5-wlan)). The Amiga's network is not tested yet |
-| Bluetooth controllers | Work: pairing, buttons, button mapping, coming back by itself, the F11 menu by controller. Tried with one PS4-type controller |
+| Bluetooth controllers | **Beta, one controller only**: a second one is refused while one is connected, so no two players over Bluetooth yet; that is on the [roadmap](ROADMAP.md). Pairing, buttons, button mapping, coming back by itself and the F11 menu by controller work, tried with one PS4-type controller ([details](docs/PI500.md#stage-5-bluetooth)) |
 | CRT effects | Not yet |
 | Headphone jack | The Pi 500 has none: sound goes to HDMI |
 
