@@ -27,6 +27,7 @@ struct BMHDDev {
     struct SignalSemaphore sem;
     ULONG seq;
     struct BMUnit unit[BMHD_UNITS + 1];   /* + the CD drive (BMHD_CD_UNIT) */
+    struct BMUnit ctl;               /* v1.52: BMHD_CTL_UNIT, for C:CPUSpeed */
     char used[16][32];               /* DOS names mounted so far */
     int nused;
     ULONG mounted;
@@ -35,6 +36,8 @@ struct BMHDDev {
     struct Interrupt cd_vbl;         /* looks for a disc change every frame */
     ULONG cd_vbl_on, cd_seen, cd_ua, cd_nlog;
     UBYTE sense[18];                 /* for REQUEST SENSE */
+    /* v1.51: log.txt, per hard disk unit: refused commands, SCSI commands */
+    UBYTE hd_nerr[BMHD_UNITS], hd_nscsi[BMHD_UNITS];
 };
 
 /* RTF_AUTOINIT table, the RomTag (stubs.S) points here. The device lives in
@@ -303,6 +306,25 @@ static void load_filesystems(struct BMHDDev *d, ULONG u, ULONG fshd, UBYTE *blk)
     }
 }
 
+/* v1.51, log.txt: one line per partition of an RDB - where it lies, its
+   type and flags, and a warning if it ends after the end of the file. A
+   file system that cannot read a partition's last block reports "no disk"
+   (issue #23); this line shows why. */
+static void part_log(const char *nm, ULONG flags, const ULONG *env, ULONG blocks)
+{
+    ULONG bsize = env[1] * 4, spb = env[4] ? env[4] : 1;
+    ULONG per = bsize >= 512 ? bsize / 512 : 1;         /* 512-byte sectors per block */
+    ULONG cyl = env[3] * env[5] * spb * per;             /* sectors per cylinder */
+    ULONG first = env[9] * cyl, end = (env[10] + 1) * cyl;   /* end: the first sector after it */
+    dbg("[BMHD]   partition "); dbg(nm); dbg(" type "); dbg_hex(env[16]);
+    dbg(" sectors "); dbg_hex(first); dbg("-"); dbg_hex(end ? end - 1 : 0);
+    dbg(" block "); dbg_hex(bsize); dbg(" flags "); dbg_hex(flags);
+    dbg(" interleave "); dbg_hex(env[8]); dbg(" maxtransfer "); dbg_hex(env[13]);
+    dbg(" mask "); dbg_hex(env[14]); dbg(" bootpri "); dbg_hex(env[15]); dbg("\n");
+    if (!cyl || end > blocks || end < first)
+        dbg("[BMHD]   ! this partition ends after the end of the file\n");
+}
+
 static void mount_unit(struct BMHDDev *d, struct Library *eb, APTR cd, ULONG u, UBYTE *blk)
 {
     volatile struct bmhd_unit *ui = &d->mb->unit_info[u];
@@ -314,6 +336,10 @@ static void mount_unit(struct BMHDDev *d, struct Library *eb, APTR cd, ULONG u, 
         if (l[0] != ID_RDSK) continue;
         ULONG part = l[7];                    /* rdb_PartitionList */
         ULONG fshd = l[8];                    /* rdb_FileSysHeaderList */
+        /* v1.51, log.txt: the RDB's own idea of the disk */
+        dbg("[BMHD] unit "); dbg_hex(u); dbg(": RDB at block "); dbg_hex(b);
+        dbg(", cylinders "); dbg_hex(l[16]); dbg(" sectors "); dbg_hex(l[17]); dbg(" heads "); dbg_hex(l[18]);
+        dbg(", file blocks "); dbg_hex(blocks); dbg("\n");
         if (fshd != 0xffffffffu && fshd < blocks) {
             load_filesystems(d, u, fshd, blk);
             if (xfer(d, u, b, 1, blk, 0)) return;
@@ -331,6 +357,7 @@ static void mount_unit(struct BMHDDev *d, struct Library *eb, APTR cd, ULONG u, 
             nm[len] = 0;
             ULONG env[20];
             for (int k = 0; k < 20; k++) env[k] = l[32 + k];
+            part_log(nm, flags, env, blocks);
             if (!(flags & 2))                 /* PBFF_NOMOUNT */
                 mount(d, eb, cd, u, nm, env, (LONG)env[15], flags & 1);
             part = next;
@@ -997,6 +1024,7 @@ struct BMHDDev *dev_init(struct BMHDDev *d, BPTR seg)
     d->lib.lib_IdString = IDSTR;
     InitSemaphore(&d->sem);
     for (int i = 0; i <= (int)BMHD_UNITS; i++) { d->unit[i].dev = d; d->unit[i].num = (ULONG)i; }
+    d->ctl.dev = d; d->ctl.num = BMHD_CTL_UNIT;
     d->cd_ints.lh_Head = (struct Node *)&d->cd_ints.lh_Tail;
     d->cd_ints.lh_Tail = 0;
     d->cd_ints.lh_TailPred = (struct Node *)&d->cd_ints.lh_Head;
@@ -1044,6 +1072,13 @@ LONG dev_open(struct BMHDDev *d, struct IOStdReq *io, ULONG unit, ULONG flags)
        asks TD_CHANGESTATE before it boots from it - a failed open meant
        "no disk" and AROS never started from a folder drive. Block commands
        on a folder unit are refused in dev_beginio. */
+    if (d->mb && unit == BMHD_CTL_UNIT) {  /* v1.52: no drive - Pi4000's settings (C:CPUSpeed) */
+        io->io_Unit = &d->ctl;
+        io->io_Error = 0;
+        d->lib.lib_OpenCnt++;
+        d->lib.lib_Flags &= ~LIBF_DELEXP;
+        return 0;
+    }
     if (d->mb && unit == BMHD_CD_UNIT) {   /* v1.42: the CD drive is always there, a disc or not */
         dbg("[BMHD] CD0: OpenDevice unit 4\n");
         io->io_Unit = &d->unit[unit];
@@ -1445,10 +1480,173 @@ static void cd_beginio(struct BMHDDev *d, struct IOStdReq *io)
     if (!(io->io_Flags & IOF_QUICK)) ReplyMsg(io);
 }
 
+/* ---- v1.51: SCSI commands for the hard disks (HD_SCSICMD) ----------------
+   A real A4000 with a SCSI controller (A4091, A3000) answers them, and so
+   does WinUAE. PFS3 with the DosType PDS\3 reads through them ("direct
+   SCSI"); a partition set to force it reads in no other way, and without
+   them its volume said "No disk present" (issue #23). The disk is the HDF:
+   512-byte sectors, the geometry the unit has. */
+static const char hd_vendor[] = "PI4000  HARDFILE        1.51";
+
+static LONG hd_scsi(struct BMHDDev *d, struct IOStdReq *io, ULONG u, volatile struct bmhd_unit *ui)
+{
+    struct SCSICmd *sc = io->io_Data;
+    if (!sc || io->io_Length < sizeof *sc || !sc->scsi_Command) return IOERR_BADLENGTH;
+    const UBYTE *cdb = sc->scsi_Command;
+    UBYTE *b = (UBYTE *)sc->scsi_Data;
+    ULONG max = b ? sc->scsi_Length : 0, act = 0, key = 0, asc = 0;
+    UBYTE op = cdb[0];
+    ULONG blocks = ui->blocks;
+    ULONG secs = ui->sectors ? ui->sectors : 32, heads = ui->surfaces ? ui->surfaces : 1;
+    sc->scsi_Actual = 0;
+    sc->scsi_CmdActual = sc->scsi_CmdLength;
+    sc->scsi_Status = 0;
+    sc->scsi_SenseActual = 0;
+    io->io_Actual = sizeof *sc;
+    switch (op) {
+    case 0x00:                                           /* TEST UNIT READY */
+    case 0x1b: case 0x35: case 0x91: case 0x2f: case 0x0b: case 0x2b: case 0x1e:
+        break;                                           /* start/stop, sync cache, verify, seek, lock */
+    case 0x03: {                                         /* REQUEST SENSE */
+        ULONG n = cdb[4] < 18 ? cdb[4] : 18;
+        for (ULONG i = 0; i < 18; i++) put(b, max, i, d->sense[i]);
+        act = n;
+        memset(d->sense, 0, sizeof d->sense);
+        d->sense[0] = 0x70; d->sense[7] = 10;
+        break;
+    }
+    case 0x12: {                                         /* INQUIRY: a fixed disk */
+        if (cdb[1] & 1) { key = 5; asc = 0x24; break; }
+        put(b, max, 0, 0x00); put(b, max, 1, 0x00); put(b, max, 2, 0x02); put(b, max, 3, 0x02);
+        put(b, max, 4, 31); put(b, max, 5, 0); put(b, max, 6, 0); put(b, max, 7, 0);
+        for (int i = 0; i < 28; i++) put(b, max, 8 + i, (UBYTE)hd_vendor[i]);
+        act = cdb[4] < 36 ? cdb[4] : 36;
+        break;
+    }
+    case 0x25:                                           /* READ CAPACITY (10) */
+        put32(b, max, 0, blocks ? blocks - 1 : 0);
+        put32(b, max, 4, 512);
+        act = 8;
+        break;
+    case 0x9e:                                           /* READ CAPACITY (16) */
+        if ((cdb[1] & 0x1f) != 0x10) { key = 5; asc = 0x20; break; }
+        for (ULONG i = 0; i < 32; i++) put(b, max, i, 0);
+        put32(b, max, 4, blocks ? blocks - 1 : 0);
+        put32(b, max, 8, 512);
+        act = 32;
+        break;
+    case 0x1a: case 0x5a: {                              /* MODE SENSE (6), (10) */
+        int ten = op == 0x5a;
+        ULONG pc = cdb[2] & 0x3f, hl = ten ? 8 : 4, bd = (cdb[1] & 8) ? 0 : 8;
+        if (pc != 0 && pc != 0x03 && pc != 0x04 && pc != 0x3f) { key = 5; asc = 0x24; break; }
+        ULONG i = hl, cyls = blocks / (secs * heads);
+        if (bd) {
+            put32(b, max, i, blocks > 0xffffff ? 0xffffff : blocks); put(b, max, i, 0);
+            put32(b, max, i + 4, 512);
+            i += 8;
+        }
+        if (pc == 0x03 || pc == 0x3f) {                  /* format device: sectors per track */
+            put(b, max, i, 0x03); put(b, max, i + 1, 22);
+            for (int k = 2; k < 24; k++) put(b, max, i + k, 0);
+            put(b, max, i + 10, secs >> 8); put(b, max, i + 11, secs);
+            put(b, max, i + 12, 2); put(b, max, i + 13, 0);   /* 512 bytes a sector */
+            put(b, max, i + 20, 0x40);                    /* hard sectored */
+            i += 24;
+        }
+        if (pc == 0x04 || pc == 0x3f) {                  /* rigid disk geometry */
+            put(b, max, i, 0x04); put(b, max, i + 1, 22);
+            for (int k = 2; k < 24; k++) put(b, max, i + k, 0);
+            put(b, max, i + 2, cyls >> 16); put(b, max, i + 3, cyls >> 8); put(b, max, i + 4, cyls);
+            put(b, max, i + 5, heads);
+            i += 24;
+        }
+        if (ten) { put(b, max, 0, (i - 2) >> 8); put(b, max, 1, i - 2); for (int k = 2; k < 6; k++) put(b, max, k, 0);
+                   put(b, max, 6, 0); put(b, max, 7, bd); }
+        else { put(b, max, 0, i - 1); put(b, max, 1, 0); put(b, max, 2, ui->readonly ? 0x80 : 0); put(b, max, 3, bd); }
+        if (ten) put(b, max, 3, ui->readonly ? 0x80 : 0);
+        ULONG al = ten ? ((ULONG)cdb[7] << 8 | cdb[8]) : cdb[4];
+        act = i < al ? i : al;
+        break;
+    }
+    case 0x15: case 0x55:                                /* MODE SELECT - taken */
+        act = max;
+        break;
+    case 0x08: case 0x28: case 0x88:                     /* READ (6), (10), (16) */
+    case 0x0a: case 0x2a: case 0x8a: {                   /* WRITE (6), (10), (16) */
+        int wr = op == 0x0a || op == 0x2a || op == 0x8a;
+        ULONG lba, n;
+        if (op == 0x08 || op == 0x0a) {
+            lba = ((ULONG)(cdb[1] & 0x1f) << 16) | ((ULONG)cdb[2] << 8) | cdb[3];
+            n = cdb[4] ? cdb[4] : 256;
+        } else if (op == 0x28 || op == 0x2a) {
+            lba = ((ULONG)cdb[2] << 24) | ((ULONG)cdb[3] << 16) | ((ULONG)cdb[4] << 8) | cdb[5];
+            n = (ULONG)cdb[7] << 8 | cdb[8];
+        } else {
+            if (cdb[2] | cdb[3] | cdb[4] | cdb[5]) { key = 5; asc = 0x21; break; }   /* over 2 TB */
+            lba = ((ULONG)cdb[6] << 24) | ((ULONG)cdb[7] << 16) | ((ULONG)cdb[8] << 8) | cdb[9];
+            n = ((ULONG)cdb[10] << 24) | ((ULONG)cdb[11] << 16) | ((ULONG)cdb[12] << 8) | cdb[13];
+        }
+        if (lba > blocks || n > blocks - lba) { key = 5; asc = 0x21; break; }   /* LBA out of range */
+        if (n > max / 512) { key = 5; asc = 0x24; break; }                       /* no room for it */
+        if (wr && ui->readonly) { key = 7; asc = 0x27; break; }                  /* write protected */
+        if (n && xfer(d, u, lba, n, b, wr)) { key = 3; asc = wr ? 0x0c : 0x11; break; }
+        act = n * 512;
+        break;
+    }
+    default:
+        key = 5; asc = 0x20;                             /* invalid command */
+        break;
+    }
+    if (act > max) act = max;
+    sc->scsi_Actual = act;
+    if (key || d->hd_nscsi[u] < 12) {                    /* log.txt: the first ones, and every refusal */
+        if (d->hd_nscsi[u] < 40) {
+            d->hd_nscsi[u]++;
+            dbg("[BMHD] unit "); dbg_hex(u); dbg(" SCSI "); dbg_hex(op); dbg(" len "); dbg_hex(max);
+            dbg(key ? " -> sense " : " -> ok "); dbg_hex(key << 16 | asc); dbg("\n");
+        }
+    }
+    if (!key) return 0;
+    memset(d->sense, 0, sizeof d->sense);
+    d->sense[0] = 0x70; d->sense[2] = (UBYTE)key; d->sense[7] = 10; d->sense[12] = (UBYTE)asc;
+    sc->scsi_Status = 2;                                 /* CHECK CONDITION */
+    if ((sc->scsi_Flags & SCSIF_AUTOSENSE) && sc->scsi_SenseData) {
+        ULONG n = sc->scsi_SenseLength < 18 ? sc->scsi_SenseLength : 18;
+        CopyMem(d->sense, sc->scsi_SenseData, n);
+        sc->scsi_SenseActual = (UWORD)n;
+    }
+    return HFERR_BadStatus;
+}
+
+/* ---- v1.52: the control unit - C:CPUSpeed -------------------------------
+   io_Length: 0 asks, n sets speed n-1 (F11 System -> CPU speed, same order),
+   BMHD_CPU_RESTORE goes back. The kernel (core 2) takes it from the page and
+   says it is done by clearing cpu_req; io_Actual is then cpu_cur. */
+static void ctl_beginio(struct BMHDDev *d, struct IOStdReq *io)
+{
+    volatile struct bmhd_shared *m = d->mb;
+    LONG err = 0;
+    io->io_Error = 0;
+    io->io_Actual = 0;
+    if (io->io_Command != BMHD_CMD_CPUSPEED) err = IOERR_NOCMD;
+    else {
+        ULONG r = io->io_Length;
+        if (r) {
+            m->cpu_req = r;
+            ULONG k = 0;
+            while (m->cpu_req && ++k < 4000000u) ;      /* the kernel answers within a millisecond */
+            if (m->cpu_req) { m->cpu_req = 0; err = TDERR_NotSpecified; }
+        }
+        io->io_Actual = m->cpu_cur;
+    }
+    io->io_Error = (BYTE)err;
+    if (!(io->io_Flags & IOF_QUICK)) ReplyMsg(io);
+}
+
 static const UWORD cmds[] = {
     CMD_READ, CMD_WRITE, CMD_UPDATE, CMD_CLEAR, TD_MOTOR, TD_SEEK, TD_FORMAT, TD_REMOVE,
     TD_CHANGENUM, TD_CHANGESTATE, TD_PROTSTATUS, TD_GETDRIVETYPE, TD_ADDCHANGEINT, TD_REMCHANGEINT,
-    TD_GETGEOMETRY, TD_READ64, TD_WRITE64, TD_SEEK64, TD_FORMAT64,
+    TD_GETGEOMETRY, TD_READ64, TD_WRITE64, TD_SEEK64, TD_FORMAT64, HD_SCSICMD,
     NSCMD_DEVICEQUERY, NSCMD_TD_READ64, NSCMD_TD_WRITE64, NSCMD_TD_SEEK64, NSCMD_TD_FORMAT64, 0
 };
 
@@ -1456,15 +1654,17 @@ void dev_beginio(struct BMHDDev *d, struct IOStdReq *io)
 {
     struct BMUnit *un = io->io_Unit;
     ULONG u = un->num;
+    if (u == BMHD_CTL_UNIT) { ctl_beginio(d, io); return; }
     if (u == BMHD_CD_UNIT) { cd_beginio(d, io); return; }
     volatile struct bmhd_unit *ui = &d->mb->unit_info[u];
     LONG err = 0;
     io->io_Error = 0;
     UWORD cmd = io->io_Command;
+    ULONG log_hi = io->io_Actual;                    /* the offset's high half (64-bit commands), for the log */
     if ((ui->flags & BMHD_UF_FOLDER) &&
         (cmd == CMD_READ || cmd == CMD_WRITE || cmd == TD_FORMAT || cmd == TD_READ64 || cmd == TD_WRITE64 ||
          cmd == TD_FORMAT64 || cmd == NSCMD_TD_READ64 || cmd == NSCMD_TD_WRITE64 || cmd == NSCMD_TD_FORMAT64 ||
-         cmd == TD_GETGEOMETRY))
+         cmd == TD_GETGEOMETRY || cmd == HD_SCSICMD))
         cmd = 0xffff;                                 /* a folder has no blocks */
     switch (cmd) {
     case CMD_READ: case CMD_WRITE: case TD_FORMAT:
@@ -1520,9 +1720,21 @@ void dev_beginio(struct BMHDDev *d, struct IOStdReq *io)
         io->io_Actual = 16;
         break;
     }
+    case HD_SCSICMD:
+        err = hd_scsi(d, io, u, ui);
+        break;
     default:
         err = IOERR_NOCMD;
         break;
+    }
+    /* v1.51, log.txt: the first refused requests of each unit - what the
+       file system asked for and what it got (issue #23) */
+    if (err && io->io_Command != HD_SCSICMD && d->hd_nerr[u] < 8) {
+        d->hd_nerr[u]++;
+        dbg("[BMHD] unit "); dbg_hex(u); dbg(" command "); dbg_hex(io->io_Command);
+        dbg(" offset "); dbg_hex(io->io_Command == CMD_READ || io->io_Command == CMD_WRITE ? 0 : log_hi);
+        dbg(":"); dbg_hex(io->io_Offset); dbg(" length "); dbg_hex(io->io_Length);
+        dbg(" -> error "); dbg_hex((ULONG)(LONG)err); dbg("\n");
     }
     /* TD_ADDCHANGEINT keeps the request; everything else is done now */
     io->io_Error = (BYTE)err;
