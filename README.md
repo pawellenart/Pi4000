@@ -83,7 +83,8 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
   on Windows also `http://pi4000`, or the IP address from the menu). The Pi also
   appears as **PI4000** under "Network" in Windows Explorer and the Mac Finder:
   share `\\PI4000\amiga` (Mac: `smb://pi4000.local/amiga`), any user name,
-  password `amiga`. The A4000's battery clock is set from the internet time
+  password `amiga`. The A4000's battery clock is set from the internet time.
+  On the Pi 500 WLAN is a [beta](#raspberry-pi-500)
 - **Network for the Amiga** (v1.43): a network card **`uaenet.device`** (SANA-II,
   same name as in WinUAE) that goes out through the Pi's WLAN – Pi4000 is the
   router (DHCP, Amiga 10.0.2.15, like WinUAE's slirp). Web, FTP, mail, IRC,
@@ -293,7 +294,7 @@ The aim is to match the Pi 4 and 400. Details and technical notes:
 | Built-in keyboard, USB mouse, menus | Works |
 | USB hubs, plugging in later, USB sound cards | Not tested yet |
 | HDMI output (720p, 1080p …) in the menu | No effect: the Pi 500's firmware chooses the resolution |
-| WLAN | **Beta**: connects, and the file page and network share work, but speed varies a lot and big copies broke off on 5 GHz in the only network tried, which may itself be the cause. Check big files after copying ([details](docs/PI500.md#stage-5-wlan)). The Amiga's network is not tested yet |
+| WLAN | **Beta**: it works, but needs more tests in a better network. It connects, and the file page and network share work, but speed varies a lot and big copies broke off on 5 GHz in the only network tried, which may itself be the cause. Check big files after copying ([details](docs/PI500.md#stage-5-wlan)). The Amiga's network is not tested yet |
 | Bluetooth, CRT effects | Not yet |
 | Headphone jack | The Pi 500 has none: sound goes to HDMI |
 
