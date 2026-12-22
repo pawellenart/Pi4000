@@ -8,6 +8,7 @@
  *              via the firmware's GPIO expander (BT_ON = 128). At power-on it
  *              runs from ROM; the patch RAM (amiga/bt/<chip>.hcd) goes in
  *              with Broadcom's vendor commands, then it resets.
+ *              Pi 500: the same radio on a 16550 UART, pi500_bt.h.
  *   HCI        commands one at a time, events, ACL with the radio's credits.
  *   pairing    Secure Simple Pairing, "just works": the radio does the
  *              cryptography, we answer its questions and keep the link key
@@ -45,7 +46,12 @@ extern int bm_sys_dir(void), bm_dat_dir(void);
 #define FR_TXFF 0x20u
 
 #define BT_ON_GPIO 128u                     /* firmware expander line 0 */
+#ifdef AGA_PI5
+#include "pi500.h"
+#define BAUD_FAST  1000000u                  /* 96 MHz / 16 / 6; 921600 would be 7 % off */
+#else
 #define BAUD_FAST  921600u
+#endif
 
 extern int aga_fw_gpio_set(uint32_t gpio, uint32_t state);
 extern uint32_t aga_fw_clock(uint32_t id);
@@ -89,15 +95,17 @@ static void spin_us(uint32_t us)
 
 /* ---- state, for the menu ---------------------------------------------------- */
 
-enum { ST_IDLE, ST_PWR_OFF, ST_PWR_ON, ST_RESET, ST_VERSION, ST_PREBAUD, ST_MINI, ST_MINI_WAIT, ST_FW,
-       ST_FW_WAIT, ST_RESET2, ST_BAUD, ST_CONFIG, ST_READY, ST_FAIL };
+enum { ST_IDLE, ST_PWR_OFF, ST_PWR_ON, ST_RESET, ST_RESET_OK, ST_VERSION, ST_PREBAUD, ST_MINI, ST_MINI_WAIT, ST_FW,
+       ST_FW_WAIT, ST_RESET2, ST_RESET2_OK, ST_BAUD, ST_CONFIG, ST_READY, ST_FAIL };
 static int st = ST_IDLE;
 static uint64_t st_t;                 /* when the current state began / its deadline */
 static int retries;
 static char fail_why[40];
 static uint8_t bdaddr[6];
 static char chip[16];
+#ifndef AGA_PI5
 static uint32_t uart_clk;
+#endif
 
 volatile int bm_bt_enable = 1;        /* bm-amiga.ini bluetooth= (bm_cfg.c) */
 
@@ -142,6 +150,10 @@ typedef struct {
     uint16_t crc_ok, crc_bad;         /* DS4 0x11: reports whose CRC-32 matched / did not */
     uint32_t want;                    /* buttons (bit 0-12) and directions (bit 16-19) it holds now */
     char     name[32];
+    uint64_t in_t;                    /* it came by itself, then; 0: we called it, or its channels are open */
+    uint8_t  took;                    /* it opened no channels, so we do */
+    uint16_t l2_have, l2_need;        /* an L2CAP packet that comes in pieces */
+    uint8_t  l2[4 + 672];
 } conn_t;
 static conn_t conns[MAXCONN];
 
@@ -167,6 +179,58 @@ static uint16_t next_cid = 0x0040;
 
 static int use_flow = 0;              /* RTS/CTS: the Pi 3 B has no such wires; tried on the second attempt */
 static uint32_t rx_total, tx_fail, rx_resync;    /* for the log */
+
+#ifdef AGA_PI5
+/* Pi 500: a 16550, one register every 4 bytes */
+#define N_DATA  0x00                  /* with LCR bit 7: divisor, low */
+#define N_IER   0x04                  /* ... high */
+#define N_FCR   0x08                  /* read: interrupt state */
+#define N_LCR   0x0c
+#define N_MCR   0x10
+#define N_LSR   0x14
+#define N_MSR   0x18                  /* bit 4: CTS, the radio is ready to receive */
+#define RESET_MS 100                  /* the radio needs this after it has confirmed a reset (Linux: btbcm_reset) */
+#define UART_CLOCK 96000000u          /* fixed */
+static inline uint32_t nr(uint32_t off) { return sw32(*(volatile uint32_t *)(PI500_BT_UART + off)); }
+static inline void nw(uint32_t off, uint32_t v) { *(volatile uint32_t *)(PI500_BT_UART + off) = sw32(v); __asm__ volatile("dsb sy" ::: "memory"); }
+
+static volatile uint32_t rx_overrun;
+static volatile char drain_lock;
+/* line status; reading it clears the overrun bit, so count it here */
+static uint32_t line(void)
+{
+    uint32_t s = nr(N_LSR);
+    if (s & 0x02u) rx_overrun++;
+    return s;
+}
+static int u_rx_ready(void) { return line() & 0x01u; }
+static int u_tx_full(void)  { return !(line() & 0x20u); }
+static uint8_t u_get(void)  { return (uint8_t)nr(N_DATA); }
+static void u_put(uint8_t c) { nw(N_DATA, c); }
+static uint32_t u_flags(void) { return line(); }
+
+static void uart_baud(uint32_t baud)
+{
+    uint32_t div = (UART_CLOCK / 16u + baud / 2u) / baud;
+    for (int k = 0; k < 20000 && !(line() & 0x40u); k++) spin_us(1);      /* until all is sent */
+    while (__atomic_test_and_set(&drain_lock, __ATOMIC_ACQUIRE)) ;        /* core 3 must not read the divisor as data */
+    nw(N_IER, 0);                                     /* polled: no interrupts */
+    nw(N_LCR, 0x83);
+    nw(N_DATA, div & 0xffu);
+    nw(N_IER, div >> 8);
+    nw(N_LCR, 0x03);                                  /* 8N1 */
+    nw(N_FCR, 0x07);                                  /* FIFOs on and empty */
+    nw(N_MCR, 0x03u | (use_flow ? 0x20u : 0u));       /* DTR, RTS; RTS/CTS flow control */
+    __atomic_clear(&drain_lock, __ATOMIC_RELEASE);
+}
+
+static void pins_to_bt(void) { pi500_bt_pins(); }
+#else
+static int u_rx_ready(void) { return !(ur(U_FR) & FR_RXFE); }
+static int u_tx_full(void)  { return (ur(U_FR) & FR_TXFF) != 0; }
+static void u_put(uint8_t c) { uw(U_DR, c); }
+static uint32_t u_flags(void) { return ur(U_FR); }
+#define RESET_MS 0                    /* the Pi 3 and 4 do without */
 
 static void uart_baud(uint32_t baud)
 {
@@ -210,13 +274,14 @@ static void pins_to_bt(void)
     gw(0xe8, p1); gw(0xec, p2);
 #endif
 }
+#endif  /* AGA_PI5 */
 
 static int tx(const uint8_t *b, int n)
 {
     for (int i = 0; i < n; i++) {
         uint64_t end = now_ms() + 20;               /* per byte: a 255-byte record takes 22 ms at 115200 */
-        while (ur(U_FR) & FR_TXFF) if (now_ms() > end) { tx_fail++; return -1; }
-        uw(U_DR, b[i]);
+        while (u_tx_full()) if (now_ms() > end) { tx_fail++; return -1; }
+        u_put(b[i]);
     }
     return 0;
 }
@@ -297,9 +362,13 @@ void bm_bt_rx_drain(void)
     if (!drain_on) return;
     if (__atomic_test_and_set(&drain_lock, __ATOMIC_ACQUIRE)) return;
     uint32_t w = ring_w;
-    for (int k = 0; k < 64 && !(ur(U_FR) & FR_RXFE); k++) {
+    for (int k = 0; k < 64 && u_rx_ready(); k++) {
+#ifdef AGA_PI5
+        uint32_t d = u_get();                       /* overruns: line() */
+#else
         uint32_t d = ur(U_DR);
         if (d & 0x800u) rx_overrun++;               /* OE: bytes were lost */
+#endif
         if (w - ring_r < RING) ring[w++ & (RING - 1)] = (uint8_t)d;
         else rx_ringfull++;
     }
@@ -310,7 +379,9 @@ void bm_bt_rx_drain(void)
 static void rx_flush(void)
 {
     bm_bt_rx_drain();
+#ifndef AGA_PI5
     for (int k = 0; k < 64 && !(ur(U_FR) & FR_RXFE); k++) (void)ur(U_DR);
+#endif
     ring_r = __atomic_load_n(&ring_w, __ATOMIC_ACQUIRE);
     rxn = 0;
 }
@@ -825,6 +896,18 @@ static void sw_full_mode(conn_t *c)
     kprintf("[BT] %s: Switch - full reports (0x30) asked for\n", c->name[0] ? c->name : "controller");
 }
 
+/* what a controller sent and nobody used: the first few in the log */
+static void unused(const conn_t *c, const char *why, const uint8_t *p, int n)
+{
+    static int said;
+    if (said >= 12) return;
+    said++;
+    char t[12 * 3 + 1]; int k = 0;
+    for (int i = 0; i < n && i < 12; i++) { t[k++] = hexd[p[i] >> 4]; t[k++] = hexd[p[i] & 15]; t[k++] = ' '; }
+    t[k] = 0;
+    kprintf("[BT] %s: not used, %s, %d bytes: %s\n", c->name[0] ? c->name : "controller", why, n, t);
+}
+
 static void on_hid(conn_t *c, const uint8_t *p, int n)
 {
     if (n < 2 || p[0] != 0xa1) return;           /* DATA | INPUT */
@@ -857,7 +940,7 @@ static void on_hid(conn_t *c, const uint8_t *p, int n)
             if (c->crc_bad == 20 && !c->crc_ok) kprintf("[BT] %s: its reports carry no valid CRC - not checked\n", c->name[0] ? c->name : "controller");
         }
     }
-    else if (id == 0x11 && c->crc_ok) return;    /* cut short: damaged too */
+    else if (id == 0x11 && c->crc_ok) { unused(c, "cut short", p, n); return; }    /* damaged too */
     switch (id) {
     case 0x01: if (c->pad != PAD_SWITCH) { c->pad = PAD_DS4; pad_ds4(c, r, m); } break;
     case 0x11: c->pad = PAD_DS4; if (m > 2) pad_ds4(c, r + 2, m - 2); if (!c->ds4_set) ds4_setup(c); break;
@@ -870,24 +953,49 @@ static void on_hid(conn_t *c, const uint8_t *p, int n)
         if (!c->sw_full) sw_full_mode(c);         /* the lamp was taken: now full mode */
         break;
     case 0x30: c->pad = PAD_SWITCH; pad_switch_full(r, m); break;
-    default: break;
+    default: unused(c, "unknown report", p, n); break;
     }
 }
 
-static void on_acl(const uint8_t *a, int n)
+/* one whole L2CAP packet: length, channel, data */
+static void on_l2cap(conn_t *c, const uint8_t *q)
 {
-    if (n < 8) return;
-    uint16_t h = (uint16_t)((a[0] | a[1] << 8) & 0x0fff);
-    int pb = (a[1] >> 4) & 3;
-    conn_t *c = conn_by_handle(h);
-    if (!c || pb == 1) return;                    /* continuation fragments: not needed for pads */
-    int len = a[4] | a[5] << 8;
-    uint16_t cid = (uint16_t)(a[6] | a[7] << 8);
-    const uint8_t *p = a + 8;
-    if (len > n - 8) len = n - 8;
+    int len = q[0] | q[1] << 8;
+    uint16_t cid = (uint16_t)(q[2] | q[3] << 8);
+    const uint8_t *p = q + 4;
     if (cid == 0x0001) on_signal(c, p, len);
     else if (cid == c->int_l) on_hid(c, p, len);
     else if (cid == c->ctl_l) { /* control answers (DS4 feature report): nothing to do */ }
+    else unused(c, "unknown channel", q, len + 4);
+}
+
+/* The radio may pass on an L2CAP packet in pieces, as they came over the
+   air: a first one, then continuations. Whether it does can change while a
+   controller is connected. */
+static void on_acl(const uint8_t *a, int n)
+{
+    if (n < 4) return;
+    uint16_t h = (uint16_t)((a[0] | a[1] << 8) & 0x0fff);
+    int pb = (a[1] >> 4) & 3;
+    conn_t *c = conn_by_handle(h);
+    if (!c) return;
+    const uint8_t *p = a + 4;
+    int len = n - 4;
+    if (pb != 1) {                                /* a new packet; an unfinished one is lost */
+        c->l2_have = c->l2_need = 0;
+        if (len < 4) { unused(c, "no L2CAP header", p, len); return; }
+        int need = 4 + (p[0] | p[1] << 8);
+        if (len >= need) { on_l2cap(c, p); return; }
+        if (need > (int)sizeof c->l2) { unused(c, "too long", p, len); return; }
+        c->l2_need = (uint16_t)need;
+        static int said;
+        if (!said) { said = 1; kprintf("[BT] %s: packets come in pieces (%d of %d bytes)\n", c->name[0] ? c->name : "controller", len, need); }
+    }
+    else if (!c->l2_need) { unused(c, "piece without a beginning", p, len); return; }
+    if (c->l2_have + len > c->l2_need) { unused(c, "pieces do not fit", p, len); c->l2_have = c->l2_need = 0; return; }
+    memcpy(c->l2 + c->l2_have, p, (size_t)len);
+    c->l2_have = (uint16_t)(c->l2_have + len);
+    if (c->l2_have == c->l2_need) { c->l2_have = c->l2_need = 0; on_l2cap(c, c->l2); }
 }
 
 /* ---- events ------------------------------------------------------------------ */
@@ -1039,6 +1147,7 @@ static void on_event(const uint8_t *e, int n)
         kprintf("[BT] %s connected\n", t);
         say(c->outgoing ? "verbunden, koppelt..." : "verbunden", c->outgoing ? "connected, pairing..." : "connected", -1);
         if (c->outgoing) auth_start(c);
+        else c->in_t = now_ms();
         break;
     }
     case 0x05: {                                  /* disconnection complete */
@@ -1160,6 +1269,30 @@ static void fail(const char *why)
 static void go(int s) { st = s; st_t = now_ms(); }
 static void bm_bt_menu_service(void);
 
+/* A paired controller that came back opens its two channels itself. Some
+   clones ask for our service list first (PSM 1), get none and then wait,
+   blinking: open the channels for them. When that does not help either, hang
+   up, so that the menu does not say "connected" for ever. */
+static void back_watch(uint64_t t)
+{
+    for (int i = 0; i < MAXCONN; i++) {
+        conn_t *c = &conns[i];
+        if (!c->used || !c->in_t || c->handle == 0xffff) continue;
+        if (c->hello) { c->in_t = 0; continue; }
+        if (!c->took && !c->ctl_l && t - c->in_t > 700) {
+            c->took = 1;
+            c->outgoing = 1;
+            kprintf("[BT] %s: opens no channels, so we do (%s)\n", c->name[0] ? c->name : "controller", c->encrypted ? "encrypted" : "not encrypted yet");
+            if (c->encrypted) l2_connect(c, 0x11); else auth_start(c);
+        } else if (t - c->in_t > 10000) {
+            uint8_t d[3] = { (uint8_t)c->handle, (uint8_t)(c->handle >> 8), 0x13 };
+            kprintf("[BT] %s: no channels after 10 s - hanging up\n", c->name[0] ? c->name : "controller");
+            c->in_t = 0;
+            cmd(0x0406, d, 3);
+        }
+    }
+}
+
 static void bt_step(void);
 /* core 2: one step, and a note in the log when one ever took long */
 void bm_bt_service(void)
@@ -1171,6 +1304,81 @@ void bm_bt_service(void)
     static uint64_t worst;
     if (d > 50 && d > worst) { worst = d; kprintf("[BT] one step took %u ms (state %d)\n", (unsigned)d, st); }
 }
+
+#ifdef AGA_PI5
+static uint32_t try_from;             /* the ring when this try began */
+/* The radio off, and RTS off (high) until it has started: with RTS on at
+   power-on it goes into a mode for loading firmware, confirms a reset and
+   answers nothing else. Linux does the same (hci_bcm.c, drive_rts_on_open).
+   The pins last: their line in the log shows RTS, GPIO bit 24. */
+static void radio_off(void)
+{
+    pi500_bt_power(0);
+    uart_baud(115200);
+    nw(N_MCR, 0x01u);
+    pins_to_bt();
+    go(ST_PWR_OFF);
+}
+
+/* a try failed: what came in, then once more from power-on - with a longer
+   start, then without RTS/CTS, then without the reset */
+static void again(const char *what)
+{
+    uint32_t w = ring_w, n = w - try_from;
+    char t[24 * 3 + 1];
+    int k = 0;
+    for (uint32_t i = 0; i < n && i < 24; i++) {
+        uint8_t c = ring[(try_from + i) & (RING - 1)];
+        t[k++] = hexd[c >> 4]; t[k++] = hexd[c & 15]; t[k++] = ' ';
+    }
+    t[k] = 0;
+    kprintf("[BT] %s: %u bytes came in: %s\n", what, n, t);
+    kprintf("[BT] sends blocked %u, overruns %u, line %02x, modem %02x, flow control %s\n",
+            tx_fail, rx_overrun, u_flags(), nr(N_MSR), use_flow ? "on" : "off");
+    if (++retries >= 4) { fail(what); return; }
+    kprintf("[BT] again (%d)\n", retries);
+    use_flow = retries != 2;
+    radio_off();
+}
+
+/* A controller that was sending and has stopped: is it the controller or the
+   UART? This UART can hang in a false receive state (Linux works around it,
+   brcmuart_handle_irq). After 1 s ask the radio for its address; if that
+   brings nothing either, clear the receive side. */
+static void rx_watch(uint64_t t)
+{
+    static uint32_t seen, said;
+    static uint64_t at;
+    static int step;
+    int pads = 0;
+    for (int i = 0; i < MAXCONN; i++) if (conns[i].used && conns[i].reports) pads++;
+    if (!pads || rx_total != seen) {
+        if (pads && step && said <= 10)
+            kprintf("[BT] data again after %u ms, %s\n", (unsigned)(t - at),
+                    step == 1 ? "the radio answers: the controller was silent" : "the receive side was cleared");
+        seen = rx_total; at = t; step = 0;
+        return;
+    }
+    if (step == 0 && t - at > 1000) {
+        step = 1;
+        if (++said <= 10)
+            kprintf("[BT] nothing received for 1 s: line %02x, interrupt state %02x, modem control %02x, modem %02x, overruns %u, credits %d\n",
+                    line(), nr(N_FCR), nr(N_MCR), nr(N_MSR), rx_overrun, acl_credits);
+        cmd0(0x1009);
+    } else if (step == 1 && t - at > 2000) {
+        step = 2;
+        if (said <= 10) kprintf("[BT] the radio does not answer either - clearing the receive side\n");
+        while (__atomic_test_and_set(&drain_lock, __ATOMIC_ACQUIRE)) ;
+        uint32_t mcr = nr(N_MCR);
+        nw(N_MCR, mcr & ~0x02u);                      /* RTS off: the radio waits */
+        spin_us(200);
+        (void)nr(N_DATA);
+        nw(N_FCR, 0x03);                              /* receive FIFO empty */
+        nw(N_MCR, mcr);
+        __atomic_clear(&drain_lock, __ATOMIC_RELEASE);
+    } else if (step == 2 && t - at > 5000) { step = 0; at = t; }
+}
+#endif
 
 static void bt_step(void)
 {
@@ -1188,6 +1396,13 @@ static void bt_step(void)
            done with the mailbox */
         if (t - t0 < 12000) return;
         keys_load();
+#ifdef AGA_PI5
+        /* off and on: after a restart the radio may still run at the fast rate */
+        kprintf("[BT] starting: Pi 500, UART clock %u Hz\n", UART_CLOCK);
+        use_flow = 1;                              /* without it the radio missed the first command */
+        radio_off();
+        break;
+#else
         uart_clk = 48000000u;                      /* the firmware's UART clock on Pi 3 and Pi 4 */
         kprintf("[BT] starting: UART clock %u Hz, messages leave the serial port\n", uart_clk);
         emu68_serial_off();
@@ -1201,37 +1416,68 @@ static void bt_step(void)
         }
         go(ST_PWR_ON);
         break;
+#endif
     }
     case ST_PWR_OFF:
         if (t - st_t < 500) return;                /* really off */
+#ifdef AGA_PI5
+        pi500_bt_power(1);
+        kprintf("[BT] radio on\n");
+#else
         { int rc = aga_fw_gpio_set(BT_ON_GPIO, 1); kprintf("[BT] radio on%s\n", rc ? " - the firmware said no" : ""); }
+#endif
         go(ST_PWR_ON);
         break;
     case ST_PWR_ON:
+#ifdef AGA_PI5
+        if (t - st_t < (retries == 1 ? 1000u : 250u)) return;
+#else
         if (t - st_t < 250u) return;
+#endif
         pins_to_bt();
         uart_baud(115200);
         drain_on = 1;
+#ifdef AGA_PI5
+        kprintf("[BT] UART on GPIO 24-27, 115200 baud, line status %02x\n", u_flags());
+#else
         kprintf("[BT] UART0 on GPIO 30-33, 115200 baud\n");
+#endif
         rx_flush();
+#ifdef AGA_PI5
+        try_from = ring_r;
+        if (retries == 3) { cmd_send_now(0x1001, NULL, 0); go(ST_VERSION); break; }
+#endif
         cmd_send_now(0x0c03, NULL, 0);            /* reset */
         go(ST_RESET);
         break;
     case ST_RESET:
-        if (cmd_done) { cmd_done = 0; cmd_send_now(0x1001, NULL, 0); go(ST_VERSION); }
+        if (cmd_done) { cmd_done = 0; go(ST_RESET_OK); }
         else if (t - st_t > 1500) {
+#ifdef AGA_PI5
+            again("no answer from the radio");
+#else
             kprintf("[BT] no answer: %u bytes came in, %u sends blocked, UART flags %03x, flow control %s\n",
-                    rx_total, tx_fail, ur(U_FR), use_flow ? "on" : "off");
+                    rx_total, tx_fail, u_flags(), use_flow ? "on" : "off");
             if (++retries < 4) {
                 if (retries == 2) use_flow = 1;                 /* Pi 3+ / Pi 4: with RTS/CTS */
                 if (retries == 3) { use_flow = 0; uint32_t c = aga_fw_clock(2); kprintf("[BT] UART clock from the firmware: %u Hz\n", c); if (c) uart_clk = c; }
                 go(ST_PWR_ON);   /* v1.10: radio stays on - a power cut left it without a version */ kprintf("[BT] again (%d)\n", retries);
             }
             else fail("no answer from the radio");
+#endif
         }
+        break;
+    case ST_RESET_OK:
+        if ((int64_t)(t - st_t) < RESET_MS) return;
+        cmd_send_now(0x1001, NULL, 0);
+        go(ST_VERSION);
         break;
     case ST_VERSION:
         if (!cmd_done) {
+#ifdef AGA_PI5
+            if (t - st_t > 1500) again("no version");
+            return;
+#endif
             if (t - st_t > 1500) {
                 if (++retries < 4) { go(ST_PWR_ON);   /* v1.10: radio stays on - a power cut left it without a version */ kprintf("[BT] no version - again (%d)\n", retries); }
                 else fail("no version");
@@ -1307,6 +1553,10 @@ static void bt_step(void)
     case ST_RESET2:
         if (!cmd_done) { if (t - st_t > 1500) fail("no answer after firmware"); return; }
         cmd_done = 0;
+        go(ST_RESET2_OK);
+        break;
+    case ST_RESET2_OK:
+        if ((int64_t)(t - st_t) < RESET_MS) return;
         {
             uint8_t p[6] = { 0, 0, (uint8_t)BAUD_FAST, (uint8_t)(BAUD_FAST >> 8), (uint8_t)(BAUD_FAST >> 16), (uint8_t)(BAUD_FAST >> 24) };
             cmd_send_now(0xfc18, p, 6);
@@ -1323,6 +1573,13 @@ static void bt_step(void)
         go(ST_CONFIG);
         break;
     case ST_CONFIG: {
+#ifdef AGA_PI5
+        {   /* the patch brings an address that every Pi 500 would share */
+            const uint8_t *own = pi500_bt_addr();
+            if (own) cmd(0xfc01, own, 6);
+            kprintf("[BT] Pi 500: own address %s\n", own ? "from the device tree" : "not in the device tree");
+        }
+#endif
         cmd0(0x1009);                              /* BD_ADDR */
         cmd0(0x1005);                              /* buffer sizes */
         uint8_t ev[8] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x3f };
@@ -1345,6 +1602,10 @@ static void bt_step(void)
             kprintf("[BT] ready: %s, address %s\n", chip, a);
         }
         if (scanning && t > scan_end + 2000) scanning = 0;
+        back_watch(t);
+#ifdef AGA_PI5
+        rx_watch(t);
+#endif
         {   static uint32_t ov_said;
             if (rx_overrun != ov_said && t % 1000 < 20) { ov_said = rx_overrun; kprintf("[BT] receive overruns so far: %u, headers dropped %u\n", ov_said, rx_resync); } }
         if (keys_dirty && !cmd_wait) { keys_dirty = 0; keys_save(); }
@@ -1383,7 +1644,7 @@ static void bm_bt_menu_service(void)
             if (scanning) { cmd0(0x0402); scanning = 0; }     /* inquiry cancel */
             conn_t *c = conn_new(found[i].addr);
             if (c && c->handle != 0xffff) {            /* v1.12: still connected - just pair (was: 0405 status 0b) */
-                c->outgoing = 1; c->auth_retried = 0;
+                c->outgoing = 1; c->auth_retried = 0; c->in_t = 0;
                 auth_start(c);
                 kprintf("[BT] pairing with \"%s\" (already connected)\n", c->name);
                 say("verbindet...", "connecting...", -1);
@@ -1451,6 +1712,8 @@ const char *bm_bt_found_name(int i)
     return "?";
 }
 int  bm_bt_paired(void) { return nkeys; }
+/* controllers connected now and sending */
+int  bm_bt_pads(void) { int n = 0; for (int i = 0; i < MAXCONN; i++) if (conns[i].used && conns[i].reports) n++; return n; }
 void bm_bt_scan(void) { if (st != ST_READY) return; req_scan = 1; scanning = 1; scan_end = now_ms() + 10240; }
 void bm_bt_pair(int i) { req_pair = i; }
 void bm_bt_forget(void) { req_forget = 1; }

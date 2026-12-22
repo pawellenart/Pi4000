@@ -44,6 +44,7 @@
 /* What the kernel reaches at 0xf2000000 + x as on a Pi 4 (pi500_platform_init) */
 #define PI500_IO            0xf2000000ul
 #define PI500_AON_GPIO      (PI500_IO + 0x17ffc00ul)      /* +4 data, +8 direction (1 = input) */
+#define PI500_BT_UART       (PI500_IO + 0x17fc000ul)      /* a 16550, not the Pi 4's PL011 */
 
 /* Memory of our own at fixed places. From 2 MB on, Emu68 uses the physical
    addresses below 16 MB as the Amiga's: Zorro II, ranger RAM, the Kickstart's
@@ -85,6 +86,9 @@ void pi500_sd_power(void);             /* before every card start: power off and
 void pi500_wlan_power(int on);         /* bm_wlan.c: the WLAN chip on or off */
 void pi500_wlan_pins(void);            /* ... and its pins to the controller */
 const uint8_t *pi500_wlan_mac(void);   /* ... this machine's address, 0: not known */
+void pi500_bt_power(int on);           /* bm_bt.c: the Bluetooth radio on or off */
+void pi500_bt_pins(void);              /* ... and its pins to the UART */
+const uint8_t *pi500_bt_addr(void);    /* ... this machine's address, 0: not known */
 void pi500_usb_map(void);              /* bm_xhci.c: finds the RP1 */
 void pi500_usb_start(void);            /* ... and starts both USB controllers, once */
 void pi500_usb_show(void);             /* ... keys and mouse as text, before the Amiga runs */

@@ -162,6 +162,7 @@ static uint32_t num(of_node_t *n, const char *name)
 }
 
 #include "pi500_wlan.h"
+#include "pi500_bt.h"
 
 /* The firmware's picture: /chosen/framebuffer@..., 16 bit (config.txt); 32 bit
    is taken as well */
@@ -296,6 +297,7 @@ void pi500_tree(void)
     if (!dt_find_node("/memory")) pi500_fail(3);
     find_screens();
     pi500_wlan_tree();
+    pi500_bt_tree();
     phase = 3;
     text_on();
     phase = 4;
@@ -343,6 +345,7 @@ void pi500_platform_init(void)
     pi500_usb_map();
     pi500_hdmi_map();
     pi500_wlan_map();
+    pi500_bt_map();
     phase = 7;
 }
 

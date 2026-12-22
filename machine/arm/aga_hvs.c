@@ -2782,7 +2782,8 @@ static void osd_value_text(int item, char *buf)
     }
     case OI_PAD_INFO: {
         extern uint32_t frf_tinyusb_gamepad_count(void) __attribute__((weak));
-        int n = frf_tinyusb_gamepad_count ? (int)frf_tinyusb_gamepad_count() : 0;
+        extern int bm_bt_pads(void);
+        int n = (frf_tinyusb_gamepad_count ? (int)frf_tinyusb_gamepad_count() : 0) + bm_bt_pads();
         if (!n) { s = osd_en() ? "none connected" : "keiner verbunden"; break; }
         char *p = osd_num(buf, n);
         const char *t = osd_en() ? " connected" : " verbunden";

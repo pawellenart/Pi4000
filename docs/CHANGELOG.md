@@ -4,8 +4,10 @@ Newest version at the top. Each section can be copied as it is into the text of 
 
 ## Not released yet
 
+- **Raspberry Pi 500: Bluetooth controllers.** Pairing (F11 → Bluetooth), buttons, button mapping and coming back by itself work, tried on a Pi 500 with one PS4-type controller, also in a game. Details in [docs/PI500.md](PI500.md#stage-5-bluetooth).
+- **Bluetooth, all models:** three corrections found on the Pi 500, not tried on a Pi 3 or 4 yet. Reports that the radio passes on in pieces are put together; before, the buttons went dead when that happened. A paired controller that connects but then only waits, blinking, gets its channels opened by Pi4000. F11 → Controller counts Bluetooth controllers too; it used to say "none connected".
 - **Raspberry Pi 500: no start messages on the screen any more.** The screen stays black until Pi4000's start picture, and the LED no longer blinks three times, which also saves about 3.5 seconds. The power LED now stays lit; before, the kernel switched it off after the start. The messages are still in `log.txt`; for finding faults they come back with `PI500_BOOT_TEXT` in `machine/arm/pi500.h`.
-- **Raspberry Pi 500: no longer experimental.** Start, SD card, picture, HDMI sound, keyboard, mouse, disks and Picasso96 are now supported there as a stable part of Pi4000. WLAN on the Pi 500 stays a beta; Bluetooth, CRT effects and 8-bit RTG are still missing. What is not tested yet is listed in [docs/PI500.md](PI500.md#what-is-still-open).
+- **Raspberry Pi 500: no longer experimental.** Start, SD card, picture, HDMI sound, keyboard, mouse, disks and Picasso96 are now supported there as a stable part of Pi4000. WLAN on the Pi 500 stays a beta; CRT effects and 8-bit RTG are still missing. What is not tested yet is listed in [docs/PI500.md](PI500.md#what-is-still-open).
 - **Raspberry Pi 500: WLAN** (beta): the Pi 4's driver now runs on the Pi 500 too. Connecting, the file page and the network share work there, but speed varies a lot and big copies broke off on 5 GHz; the one network tried may be the cause, so it stays beta until it is proven in a reliable one. The Amiga's network is not tested yet. Before, the network part was left out of that kernel, and F11 → WLAN stayed at "searching ..." for ever. Details in [docs/PI500.md](PI500.md#stage-5-wlan).
 
 ## v1.51
