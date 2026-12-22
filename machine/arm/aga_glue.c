@@ -1953,6 +1953,8 @@ static inline void chip7_reset_clock(void)
 static inline void chip7_wait(uint64_t far, int size)
 {
 #ifdef FRF_VIRTUAL_AGA
+    {   extern volatile int bm_chip_fast;   /* v1.52: F11 System -> Chip RAM speed "fast" */
+        if (bm_chip_fast) return; }
     uint64_t now = cntvct();
 
     if (!chip7_ticks_per_slot_fp) {

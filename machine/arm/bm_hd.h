@@ -106,6 +106,13 @@ struct bmhd_cursor {
    68k reads: present is 0 while the rest changes, then changes is counted
    up and present set. */
 #define BMHD_CD_UNIT   4u
+/* v1.52: C:CPUSpeed. OpenDevice("bmhd.device", BMHD_CTL_UNIT), then
+   io_Command BMHD_CMD_CPUSPEED, io_Length = 0 (ask), n (speed n-1) or
+   BMHD_CPU_RESTORE; io_Actual = cpu_cur afterwards. */
+#define BMHD_CTL_UNIT      0x100u
+#define BMHD_CMD_CPUSPEED  0x5043u      /* "PC" */
+#define BMHD_CPU_RESTORE   0xffffu
+#define BMHD_CPU_SAVED     0x10000u     /* cpu_cur: a speed is kept for RESTORE */
 /* v1.47: shared->reserved[0], the kernel's options for the 68k driver */
 #define BMHD_OPT_CD0   1u   /* mount CD0 (ODFileSystem, unit 4) at the start - F11 Drives "CD0 automatic" */
 #define BMHD_CD_MAXSEC (BMHD_CHUNK / 2048u)   /* sectors in one BMHD_CD_READ */
@@ -148,7 +155,9 @@ struct bmhd_shared {
     uint32_t arg, reserved[3];                       /* 0x30 */
     struct bmhd_unit unit_info[BMHD_UNITS];          /* 0x40 .. 0x140 */
     struct bmhd_rtg rtg;                             /* 0x140 .. 0x190 */
-    uint8_t  pad[0x200 - 0x190];
+    uint32_t cpu_req;       /* v1.52, C:CPUSpeed: 0 none, n = speed n-1, BMHD_CPU_RESTORE; the kernel sets it to 0 */
+    uint32_t cpu_cur;       /* the speed in use (index of F11 System -> CPU speed), | BMHD_CPU_SAVED */
+    uint8_t  pad[0x200 - 0x198];
     uint8_t  data[BMHD_BUF];                         /* 0x200 */
     uint32_t clut[256];                              /* RTG 8 bit: 0x00RRGGBB (68k SetColorArray) */
     struct bmhd_cursor cursor;                       /* RTG: the hardware mouse sprite (v1.21) */

@@ -72,6 +72,20 @@ while IFS= read -r -d '' f; do
         mkdir -p "$P/$(dirname "$r")"; cp "$f" "$P/$r"; changed="$changed $r"
     fi
 done < <(find "$W/new" -type f -print0)
+# v1.52: new or changed tools for the Amiga (amiga/hdd/tools on the drive
+# PI4000, e.g. CPUSpeed) - the first start copied the old ones, so they come
+# along in their own folder PI4000. Only the tools: the other starter files
+# hold the user's settings.
+tools=""
+T="$W/new/pi4000/daten/amiga/hdd/tools"
+if [[ -d "$T" ]]; then
+    while IFS= read -r -d '' f; do
+        r="${f#$W/new/pi4000/daten/}"
+        if ! cmp -s "$f" "$W/old/pi4000/daten/$r"; then
+            mkdir -p "$W/pkg/PI4000/$(dirname "$r")"; cp "$f" "$W/pkg/PI4000/$r"; tools="$tools $r"
+        fi
+    done < <(find "$T" -type f -print0)
+fi
 
 {
 cat <<TEXT
@@ -85,16 +99,29 @@ Your Amiga files and settings stay as they are.
    not the drive PI4000 with your Amiga files).
 3. Copy everything from the folder PI4000-BOOT of this package onto that
    drive and let it replace the files that are there.
-4. Card back into the Pi, power on. The F11 menu shows v${VERSION}.
+TEXT
+step=4
+if [[ -n "$tools" ]]; then
+cat <<TEXT
+4. New Amiga tools: copy the folder "amiga" from the folder PI4000 of this
+   package onto the drive PI4000 (the big one with your Amiga files) and let
+   it replace the files there. Only files in amiga/hdd/tools are in it:
+TEXT
+for t in $tools; do echo "     $t"; done
+step=5
+fi
+cat <<TEXT
+${step}. Card back into the Pi, power on. The F11 menu shows v${VERSION}.
 
 Coming from a version older than v${PREV_V}? Apply the update packages one
 after the other, or write the full image Pi4000v${VERSION}.img.xz.
-New starter files for the drive PI4000 come only with the full image.
+Other new starter files for the drive PI4000 come only with the full image.
 TEXT
 } | sed 's/$/\r/' > "$W/pkg/UPDATE.txt"
 
 rm -f "$PKG"
-(cd "$W/pkg" && 7z a -t7z -mx=9 -bd -bso0 "$PKG" UPDATE.txt PI4000-BOOT)
+(cd "$W/pkg" && 7z a -t7z -mx=9 -bd -bso0 "$PKG" UPDATE.txt PI4000-BOOT $([[ -d PI4000 ]] && echo PI4000))
 echo "Update package: $PKG ($(du -k "$PKG" | cut -f1) KB) for v$PREV_V -> v$VERSION"
 echo "  always:  $always"
 echo "  changed:${changed:- none}"
+echo "  tools:  ${tools:- none}"

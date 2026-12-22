@@ -1,0 +1,31 @@
+CPUSPEED - DAS CPU-TEMPO VON PI4000 AUS DER SHELL (v1.52)
+========================================================
+
+Pi4000 laesst die CPU des Amiga voll laufen oder wie einen echten 68000
+bis 68060: F11 -> System -> CPU-Tempo. CPUSpeed macht dasselbe aus einer
+Shell oder einem Skript - praktisch fuer Spiele und Demos, die eine
+langsamere CPU brauchen, waehrend die Workbench voll weiterlaeuft.
+
+  CPUSpeed              zeigt das CPU-Tempo
+  CPUSpeed A1200        stellt eines ein: FULL, A4000, A3000, A1200, A500 ...
+  CPUSpeed LIST         zeigt alle
+  CPUSpeed RESTORE      zurueck auf das Tempo vor der ersten Aenderung
+
+Das Tempo gilt bis zum Ausschalten oder bis zur Aenderung im F11-Menue.
+Es wird nicht auf der Karte gespeichert (das macht "Speichern" im Menue).
+
+EINRICHTEN
+----------
+CPUSpeed einmal nach C: kopieren, in einer Shell, in diesem Ordner:
+  copy CPUSpeed C:
+(Vorher den Ordner "tools" zum Laufwerk machen: F11 -> Laufwerke ->
+ein freies DH -> [tools], dann Speichern.)
+
+MIT WHDLOAD
+-----------
+In den Merkmalen (Tooltypes) eines Spiels (oder in WHDLoad.prefs fuer alle):
+  ExecuteStartup=CPUSpeed A1200
+  ExecuteCleanup=CPUSpeed RESTORE
+Das Spiel laeuft dann wie auf einem A1200, danach geht das Tempo zurueck.
+
+Rueckgabewerte: 0 ok, 10 unbekanntes Tempo, 20 kein Pi4000 (braucht v1.52 oder neuer).

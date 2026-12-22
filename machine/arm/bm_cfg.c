@@ -112,6 +112,11 @@ static const struct { const char *key, *name; uint32_t ips; } cpu_speeds[] = {
 };
 #define NCPUSPEED ((int)(sizeof cpu_speeds / sizeof cpu_speeds[0]))
 static int cpu_speed_i;
+/* v1.52: the CPU's way to Chip RAM. 0: at the A4000's 7 MHz, as on the real
+   machine (default). 1: not held back - like Amiberry and WinUAE; programs
+   that keep their data in Chip RAM run faster, timing-sensitive ones may
+   not. bm-amiga.ini chipspeed=real|fast, F11 -> System -> Chip RAM speed. */
+volatile int bm_chip_fast;
 static void cpu_speed_apply(void)
 {
     extern volatile uint32_t frf_cpu_ips;
@@ -878,6 +883,9 @@ static void card_load(void)
         { extern volatile int bm_cd_auto; bm_cd_auto = ieq(c, "on") || ieq(c, "an") || ieq(c, "1"); }
         kv_get(ini_text, "amiganet", c, sizeof c);   /* v1.47: lan = the Amiga's own address in the home network */
         { extern volatile int bm_anet_lan; bm_anet_lan = ieq(c, "lan"); }
+        kv_get(ini_text, "chipspeed", c, sizeof c);   /* v1.52 */
+        bm_chip_fast = ieq(c, "fast") || ieq(c, "schnell");
+        if (bm_chip_fast) kprintf("[BM-CFG] Chip RAM speed: fast (not held to 7 MHz)\n");
         kv_get(ini_text, "cpu", c, sizeof c);
         for (int i = 0; c[0] && i < NCPUSPEED; i++)
             if (ieq(c, cpu_speeds[i].key)) { cpu_speed_i = i; cpu_speed_apply(); }
@@ -1904,6 +1912,19 @@ void bm_osd_cpuspeed_step(int dir)
     cpu_speed_apply();
     kprintf("[BM-CFG] CPU speed: %s\n", bm_osd_cpuspeed_name(1));
 }
+/* v1.52: C:CPUSpeed on the Amiga (bm_hd.c). Index as in cpu_speeds[];
+   only until power-off - like the menu, it is saved only with "Save". */
+int bm_cpu_speed_get(void) { return cpu_speed_i; }
+int bm_cpu_speed_set(int i)
+{
+    if (i < 0 || i >= NCPUSPEED) return -1;
+    if (i != cpu_speed_i) {
+        cpu_speed_i = i;
+        cpu_speed_apply();
+        kprintf("[BM-CFG] CPU speed from the Amiga (CPUSpeed): %s\n", bm_osd_cpuspeed_name(1));
+    }
+    return 0;
+}
 void bm_osd_mouse_step(int dir)
 {
     static const int st[7] = { 50, 75, 100, 125, 150, 200, 250 };
@@ -2116,6 +2137,7 @@ int bm_osd_save_restart(const int disp[BMD_N])
     kv_set(ini_text, &ini_len, 4096, "pause", pause_on ? "on" : "off");
     kv_set(ini_text, &ini_len, 4096, "turbo", floppy_turbo ? "on" : "off");
     kv_set(ini_text, &ini_len, 4096, "cpu", cpu_speeds[cpu_speed_i].key);
+    kv_set(ini_text, &ini_len, 4096, "chipspeed", bm_chip_fast ? "fast" : "real");
     {   char b[16]; b[0] = (char)('0' + stereo_i); b[1] = 0; kv_set(ini_text, &ini_len, 4096, "stereo", b);
         itoa_s(b, bm_mouse_pct); kv_set(ini_text, &ini_len, 4096, "maus", b);
         kv_set(ini_text, &ini_len, 4096, "filter", afilter == 1 ? "a500" : afilter == 2 ? "a1200" : "off"); }

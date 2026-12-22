@@ -181,7 +181,12 @@ static void build_fdt()
 
     fdt.totalsize += strings_len + data_len * sizeof(uint32_t);
 
-    fdt_base = tlsf_malloc_aligned(tlsf, (fdt.totalsize + 4095) & ~4095, 4096);
+    fdt_base = data && strings ? tlsf_malloc_aligned(tlsf, (fdt.totalsize + 4095) & ~4095, 4096) : NULL;
+    if (!fdt_base) {
+        tlsf_free(tlsf, data);
+        tlsf_free(tlsf, strings);
+        return;
+    }
     *fdt_base = fdt;
     fdt_base->off_mem_rsvmap = sizeof(struct fdt_header);
 
@@ -206,6 +211,18 @@ static void build_fdt()
     The board is provided with its own m68k ROM with the driver inside. No ARM-side code is used in this board.
 */
 
+/* Pi4000: how often the Amiga started and what was free then, for the log and
+   for tools/pi500_qemu.py */
+volatile uint32_t rom_board_maps, rom_board_free_kb;
+
+/* Pi4000: this runs at every Amiga reset. The tree's copy and the modules'
+   memory are made once and used again: they were allocated anew each time and
+   never freed (472 KB a reset with bm_hd_map's page), until floppies could no
+   longer be changed and the Amiga started without its modules. Nobody else
+   uses them during a reset, and the tree changes only while the Pi starts. */
+static void *modules_mem;
+static uint32_t modules_size;
+
 static void map(struct ExpansionBoard *board)
 {
     uint32_t total_length = 0;
@@ -213,11 +230,13 @@ static void map(struct ExpansionBoard *board)
     void *rom_modules = 0;
     void *virt_base = (void*)((uintptr_t)board->map_base + 0x1000);
     
-    build_fdt();
+    if (!fdt_base) build_fdt();
+    if (!fdt_base) {
+        kprintf("[BOARD] ERROR: no memory for the device tree, board left out\n");
+        return;
+    }
 
     kprintf("[BOARD] Mapping ZIII Emu68 ROM board at address %08x\n", board->map_base);
-    mmu_map(mmu_virt2phys((uintptr_t)board->rom_file), board->map_base, board->rom_size, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
-
     for (int i=0; roms[i].rom_base; i++)
     {
         if (!ppc_enable && roms[i].rom_base == powerpc_library)
@@ -232,8 +251,18 @@ static void map(struct ExpansionBoard *board)
 
     total_length = (total_length + 4095) & ~4095;
 
-    rom_modules = tlsf_malloc_aligned(tlsf, total_length, 4096);
+    if (total_length > modules_size) {
+        tlsf_free(tlsf, modules_mem);
+        modules_mem = tlsf_malloc_aligned(tlsf, total_length, 4096);
+        modules_size = modules_mem ? total_length : 0;
+    }
+    rom_modules = modules_mem;
+    if (!rom_modules) {
+        kprintf("[BOARD] ERROR: no memory for the modules, board left out\n");
+        return;
+    }
 
+    mmu_map(mmu_virt2phys((uintptr_t)board->rom_file), board->map_base, board->rom_size, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
     mmu_map(mmu_virt2phys((uintptr_t)rom_modules), board->map_base + 0x1000, total_length, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
 
     for (int i=0; roms[i].rom_base; i++)
@@ -278,6 +307,10 @@ static void map(struct ExpansionBoard *board)
             virt_base = (void*)((uintptr_t)virt_base + size);
         }
     }
+
+    rom_board_free_kb = (uint32_t)(tlsf_get_free_size(tlsf) >> 10);
+    rom_board_maps++;
+    kprintf("[BOARD] Amiga start %d: %d KB of the kernel's memory free\n", rom_board_maps, rom_board_free_kb);
 }
 
 static struct ExpansionBoard board = {

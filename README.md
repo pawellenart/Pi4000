@@ -97,6 +97,11 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
   Amigas and network games reach it. The folder `amiga/hdd/tools/wifi` has an installer to
   double-click: on OS 3.2 it sets up Roadshow, on OS 3.1/3.9 it installs the
   free TCP/IP stack AmiTCP_NG; see [docs/NETWORK.md](docs/NETWORK.md)
+- **CPU speed from the Shell** (v1.52): `CPUSpeed A1200`, `CPUSpeed RESTORE` –
+  the same speeds as F11 → System → CPU speed, for scripts and WHDLoad
+  (`ExecuteStartup=CPUSpeed A1200`, `ExecuteCleanup=CPUSpeed RESTORE`): a game
+  runs like on an A1200, Workbench stays at full speed. In
+  `amiga/hdd/tools/cpuspeed`, copy it to `C:` once
 - RTG (Picasso96) with the built-in graphics card **uaegfx** (like WinUAE):
   install Picasso96, choose "uaegfx", done – modes up to 1920x1080 in 8, 16 and
   32 bit, with a hardware mouse pointer (Pi 4/400). Picasso96 does not start next to
@@ -197,7 +202,7 @@ menu), **F11**/**F12** close at once. Held arrow keys repeat.
 
 | Area | Contents |
 |---|---|
-| System | Kickstart, CPU (always 68040 JIT), CPU speed (full or like a real 68000 to 68060), Pi clock, measured clock and temperature, chipset AGA/ECS, video standard PAL/NTSC, Amiga reset |
+| System | Kickstart, CPU (always 68040 JIT), CPU speed (full or like a real 68000 to 68060; also from the Shell with `CPUSpeed`), Chip RAM speed (real 7 MHz like an A4000, or fast like Amiberry/WinUAE), Pi clock, measured clock and temperature, chipset AGA/ECS, video standard PAL/NTSC, Amiga reset |
 | Memory | Chip RAM, Fast RAM (Zorro III card, 128 MB), Emu68 RAM (the Pi's RAM, about 880 MB) – each free / total |
 | Display | Scanlines, shape, CRT mask, look, size, scale, brightness, gamma, flicker fixer, softening (Soft H/V), HDMI output |
 | Drives | Number of floppy drives, floppy turbo, hard disks DH0–DH3, the CD drive CD0 (the disc changes at once), make a new hard disk (an .hdf or a folder) |
