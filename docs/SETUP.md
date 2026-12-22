@@ -222,7 +222,7 @@ first and copy your files back after the first start.
 | My hard disk does not start | It must be DH0 and saved. `.hdf` files go into `amiga/hdf`, folders into `amiga/hdd`. Try the matching Kickstart |
 | DH0 is shown but cannot be read | It is empty: format it, see [above](#install-workbench-31-on-an-empty-disk) |
 | Settings are gone after a restart | F11 → Save was missing |
-| The monitor stays black | Use the HDMI socket next to the power on a Pi 4 or 400. Then put `pi4000_hdmi=auto` and `hdmi_group=0` into `config.txt` on PI4000-BOOT |
+| The monitor stays black, or shows only the Pi's rainbow picture | Pi4000 uses only one of the two HDMI sockets (HDMI0) on a Pi 4, 400 or 500 – try the other socket first; it is easy to mix them up. Then put `pi4000_hdmi=auto` and `hdmi_group=0` into `config.txt` on PI4000-BOOT |
 | No drive PI4000 on the PC | It appears after the first start in the Pi. Windows may also need a drive letter: Disk Management |
 | A Pi 500 shows nothing | Use the HDMI socket next to the power socket. Images before v1.44 do not start on a Pi 500: [README](../README.md#raspberry-pi-500) |
 | Scrolling stutters | HDMI output to `720p` or `1080p`, as above. Some monitors turn 50 Hz into 60 Hz themselves |

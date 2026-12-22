@@ -38,6 +38,7 @@ echo "== $FS, clusters $CL"
 start 0 0
 python3 wintest.py | tail -10
 python3 drop.py w; sleep 0.5; python3 drop.py r
+python3 fileid.py | tail -1
 for cond in "0 0" "2000 0" "3000 20"; do
   start $cond; rm -f "$T/b.bin" "$T/m.bin"
   (cd "$T" && timeout 300 smbclient //10.77.0.2/amiga -U user%amiga -m SMB2 -t 60 \

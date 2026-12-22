@@ -1,5 +1,9 @@
 # Pi4000
 
+> **Thank you** to **Paweł Lenart** (hrwath) and **nobody**, both from the
+> [English Amiga Board](https://eab.abime.net/), for their patches: the Pi 500, the A4000 Kickstarts,
+> a much faster chipset core and sprites, and many fixes. Details [below](#origins-thanks-and-licences).
+
 > **Coming from an earlier test image?** If there is a file `log.txt` in the
 > folder `amiga/sys` on the SD card, Pi4000 keeps a diagnostic log. It is only
 > meant for tests and slows the Amiga down a little. Delete it unless you are
@@ -197,7 +201,7 @@ menu), **F11**/**F12** close at once. Held arrow keys repeat.
 | Memory | Chip RAM, Fast RAM (Zorro III card, 128 MB), Emu68 RAM (the Pi's RAM, about 880 MB) – each free / total |
 | Display | Scanlines, shape, CRT mask, look, size, scale, brightness, gamma, flicker fixer, softening (Soft H/V), HDMI output |
 | Drives | Number of floppy drives, floppy turbo, hard disks DH0–DH3, the CD drive CD0 (the disc changes at once), make a new hard disk (an .hdf or a folder) |
-| Controller | Amiga port, button mapping (fire, fire 2, jump), autofire, keyboard joystick, mouse speed |
+| Controller | Amiga port, button mapping (fire, fire 2, jump, menu button), autofire, keyboard joystick, mouse speed |
 | Bluetooth | Search for controllers, pair, show paired ones |
 | WLAN | On/off, network (Enter: list of networks, then password), status, address of the file page, network share and its password |
 | Sound | Sound output (HDMI, jack, USB sound card), volume, stereo, audio filter, sound channels |
@@ -278,7 +282,7 @@ default applies.
 
 ### Raspberry Pi 500
 
-Brought to Pi4000 by **Paweł Lenart** and tested by him on a Pi 500 with 8 GB.
+Brought to Pi4000 by **Paweł Lenart** (hrwath on EAB) and tested by him on a Pi 500 with 8 GB.
 The aim is to match the Pi 4 and 400. Details and technical notes:
 [docs/PI500.md](docs/PI500.md).
 
@@ -286,7 +290,7 @@ The aim is to match the Pi 4 and 400. Details and technical notes:
 |---|---|
 | Start, SD card, settings, Kickstart ROMs, floppies, screenshots (Print) | Works |
 | First start from a new card: the data partition is made | Works (tried with v1.38, v1.44 and v1.45) |
-| HDMI picture, PAL at 50 Hz, smooth scrolling | Works, also switching PAL/NTSC in the menu (use the HDMI socket next to the power socket) |
+| HDMI picture, PAL at 50 Hz, smooth scrolling | Works, also switching PAL/NTSC in the menu (Pi4000 uses only one of the two HDMI sockets, HDMI0 – no picture or only the Pi's rainbow? Try the other socket) |
 | HDMI sound | Works (48 kHz stereo); longest logged run so far: 32 minutes |
 | Hard disks (`.hdf`), folder drives | Work: new disks made in the menu, Workbench 3.1 starts from a disk and from a folder |
 | CD drive (`.iso`, `.cue`/`.bin`) | Works, also changing the disc while running; audio tracks are not played, as on the other models |
@@ -355,9 +359,10 @@ Please support the original projects directly:
 Special thanks to **Gennaro gtv3000** for kernel and joypad tests during the
 EMU68AGA development.
 
-Special thanks to **Paweł Lenart** for bringing Pi4000 to the
-[Raspberry Pi 500](docs/PI500.md) and for the fix that lets the A4000's own
-Kickstart 3.1 start.
+Special thanks to **Paweł Lenart** (**hrwath** on the [English Amiga Board](https://eab.abime.net/))
+for bringing Pi4000 to the [Raspberry Pi 500](docs/PI500.md), for the fix that
+lets the A4000's own Kickstart 3.1 start, and for the fixes to Kickstart names,
+large hard disk files and short `.cue` files.
 
 Special thanks to **nobody** from the [English Amiga Board](https://eab.abime.net/)
 for the [faster chipset core](docs/CHIPSET-SPEED-NOTES.md), the

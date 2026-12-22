@@ -1038,9 +1038,26 @@ static uint32_t snap_us;            /* what the last copy took, for AGA_D_CROP *
    the display. Forgotten when the sandbox is left: the next game starts
    afresh, as it damn well should. */
 static struct crop_auto autow = { -1, 0, 0, 0, 0, 0, 0, 0, 0 };
+/* v1.50: while the F11 menu is up, a Size that cuts the picture smaller than
+   the standard screen (Auto, Custom, 640x256) shows the standard 720x272,
+   so the menu - drawn into the picture - is never cut. Back to the Size
+   when it closes. Switched once a frame by the chipset loop
+   (aga_video_auto_window), where Auto's window is applied too. */
+static volatile int osd_open;
+static int menu_crop;
+static int osd_plane_ok(void);              /* the menu in a plane of its own (Pi 3): never cut */
 static void apply_crop(void)
 {
-    if (zoom_mode == 3 || crop_on) {
+    int menu = menu_crop && zoom_mode >= 2 && !crop_on && !faithful;
+    if (menu) {
+        const uint16_t *z = (frame_ntsc ? zoom_rect_ntsc : zoom_rect)[1];
+        int rows = frame_ntsc ? 237 : AGA_OUT_H;
+        int cx = (int)z[0], cy = (int)z[1];
+        if (cx > AGA_OUT_W - (int)z[2]) cx = AGA_OUT_W - (int)z[2];
+        if (cy > rows - (int)z[3]) cy = rows - (int)z[3];
+        if (cy < 0) cy = 0;
+        crop_x = (uint32_t)cx & ~1u; crop_y = (uint32_t)cy; crop_w = z[2]; crop_h = z[3];
+    } else if (zoom_mode == 3 || crop_on) {
         int x, y, w, h;
         crop_cut_rect(cut[frame_ntsc ? 1 : 0], frame_ntsc, &x, &y, &w, &h);
         crop_x = (uint32_t)x; crop_y = (uint32_t)y; crop_w = (uint32_t)w; crop_h = (uint32_t)h;
@@ -1184,6 +1201,11 @@ void aga_video_cut_store(int slot)
    display window koji je core vidio na linijama framea sa slikom */
 void aga_video_auto_window(int ok, int x0, int x1, int y0, int y1)
 {
+    int want_menu = osd_open && !osd_plane_ok();
+    if (menu_crop != want_menu) {                /* v1.50: the menu opened or closed */
+        menu_crop = want_menu;
+        if (zoom_mode >= 2 && !crop_on) apply_crop();
+    }
     if (!crop_auto_track(&autow, frame_ntsc ? 237 : AGA_OUT_H, ok, x0, x1, y0, y1)) return;
     aga_diag_set(AGA_D_AUTO_X, (uint32_t)autow.x0 << 16 | (uint32_t)(autow.x1 - autow.x0));
     aga_diag_set(AGA_D_AUTO_Y, (uint32_t)autow.y0 << 16 | (uint32_t)(autow.y1 - autow.y0 + 1) | (frame_ntsc ? 0x8000u : 0));
@@ -2155,7 +2177,7 @@ enum { OI_SCAN, OI_SHAPE, OI_MASK, OI_LOOK, OI_SIZE, OI_SCALE, OI_BRIGHT, OI_GAM
        OI_NFLOPPY, OI_DH0, OI_DH1, OI_DH2, OI_DH3, OI_HDINFO, OI_KBINFO, OI_KBTIME, OI_PICLOCK, OI_FLTURBO, OI_HDMIMODE,
        OI_PAD_INFO, OI_PAD_PORT, OI_PAD_FIRE, OI_PAD_FIRE2, OI_PAD_UP, OI_PAD_AUTO, OI_PAD_RATE, OI_KB_AUTO, OI_PAD_HELD, OI_PI_TEMP, OI_STEREO, OI_MOUSE_SPEED, OI_AFILTER, OI_HDFNEW, OI_PI_MHZ, OI_AUDCH, OI_EMURAM, OI_CPUSPEED, OI_CD0, OI_RCTRL,
        OI_BT_STATE, OI_BT_SCAN, OI_BT_DEV0, OI_BT_DEV1, OI_BT_DEV2, OI_BT_DEV3, OI_BT_PAIRED,
-       OI_WLAN_ON, OI_WLAN_NET, OI_WLAN_STATE, OI_WLAN_ADDR, OI_WLAN_SMB, OI_WLAN_SMBPW, OI_WLAN_AMIGA, OI_CD0AUTO,
+       OI_WLAN_ON, OI_WLAN_NET, OI_WLAN_STATE, OI_WLAN_ADDR, OI_WLAN_SMB, OI_WLAN_SMBPW, OI_WLAN_AMIGA, OI_CD0AUTO, OI_PAD_MENU,
        OI_ACT_SAVE, OI_ACT_DEFAULT, OI_ACT_RESTART, OI_ACT_OFF, OI_HELP,
        OI_CAT_SYSTEM, OI_CAT_MEM, OI_CAT_DISPLAY, OI_CAT_FLOPPY, OI_CAT_MENU, OI_CAT_DRIVES, OI_CAT_PAD, OI_CAT_SOUND, OI_CAT_BT, OI_CAT_WLAN, OI_N };
 static const char *const osd_label[OI_N] = {
@@ -2169,7 +2191,7 @@ static const char *const osd_label[OI_N] = {
     "Floppy drives", "DH0", "DH1", "DH2", "DH3", "Driver", "Keyboard info", "Times (ms)", "Pi clock", "Floppy turbo", "HDMI output",
     "Controller", "Amiga port", "Fire", "Fire 2", "Jump", "Autofire", "Autofire rate", "Keyboard autofire", "Buttons held", "Temperature", "Stereo", "Mouse speed", "Audio filter", "New hard disk", "Clock (measured)", "Sound channels", "Emu68 RAM", "CPU speed", "CD0", "Right Ctrl",
     "Bluetooth", "Search controllers", "Found 1", "Found 2", "Found 3", "Found 4", "Paired",
-    "WLAN", "Network", "Status", "File page", "Share", "Share password", "Amiga in network", "CD0 automatic",
+    "WLAN", "Network", "Status", "File page", "Share", "Share password", "Amiga in network", "CD0 automatic", "Menu button",
     "Save", "Defaults", "Restart", "Power off", "Help",
     "System", "Memory", "Display", "Floppy drives", "Menu", "Drives", "Controller", "Sound", "Bluetooth", "WLAN",
 };
@@ -2184,7 +2206,7 @@ static const char *const osd_label_de[OI_N] = {
     "Diskettenlaufwerke", "DH0", "DH1", "DH2", "DH3", "Treiber", "Tastatur-Info", "Zeiten (ms)", "Pi-Takt", "Disketten-Turbo", "HDMI-Ausgabe",
     "Controller", "Amiga-Port", "Feuer", "Feuer 2", "Springen", "Dauerfeuer", "Dauerfeuer-Rate", "Tastatur-Dauerfeuer", "Gedrueckt", "Temperatur", "Stereo", "Maus-Tempo", "Audiofilter", "Neue Festplatte", "Takt (gemessen)", "Tonkanaele", "Emu68-RAM", "CPU-Tempo", "CD0", "Rechte Strg",
     "Bluetooth", "Controller suchen", "Gefunden 1", "Gefunden 2", "Gefunden 3", "Gefunden 4", "Gekoppelt",
-    "WLAN", "Netzwerk", "Status", "Dateiseite", "Freigabe", "Freigabe-Passwort", "Amiga im Netz", "CD0 automatisch",
+    "WLAN", "Netzwerk", "Status", "Dateiseite", "Freigabe", "Freigabe-Passwort", "Amiga im Netz", "CD0 automatisch", "Menue-Taste",
     "Speichern", "Standard", "Neustart", "Ausschalten", "Hilfe",
     "System", "Speicher", "Bild", "Diskettenlaufwerke", "Menue", "Laufwerke", "Controller", "Ton", "Bluetooth", "WLAN",
 };
@@ -2197,7 +2219,7 @@ static const uint8_t osd_list_system[] = { OI_KICK, OI_CPU, OI_CPUSPEED, OI_PICL
                                            OI_RCTRL, OI_AMIGA_RESET };
 /* like BMCA's "Controller": what each pad button does, autofire, keys */
 static const uint8_t osd_list_pad[] = { OI_PAD_INFO, OI_PAD_PORT, OI_PAD_FIRE, OI_PAD_FIRE2, OI_PAD_UP,
-                                        OI_PAD_AUTO, OI_PAD_RATE, OI_KBJOY, OI_KB_AUTO, OI_MOUSE_SPEED, OI_PAD_HELD };
+                                        OI_PAD_AUTO, OI_PAD_MENU, OI_PAD_RATE, OI_KBJOY, OI_KB_AUTO, OI_MOUSE_SPEED, OI_PAD_HELD };
 static int osd_learn;               /* OI_PAD_*: waiting for a pad button (the row) */
 static uint32_t osd_learn_prev;     /* buttons held when it began */   /* one machine: no model row */
 static const uint8_t osd_list_mem[] = { OI_CHIPRAM, OI_FASTRAM, OI_EMURAM };
@@ -2867,11 +2889,11 @@ static void osd_value_text(int item, char *buf)
         s = (osd_en() ? en : de)[bm_osd_afilter() % 3];
         break;
     }
-    case OI_PAD_FIRE: case OI_PAD_FIRE2: case OI_PAD_UP: case OI_PAD_AUTO: {
-        extern volatile int bm_pad_fire, bm_pad_fire2, bm_pad_up, bm_pad_auto;
+    case OI_PAD_FIRE: case OI_PAD_FIRE2: case OI_PAD_UP: case OI_PAD_AUTO: case OI_PAD_MENU: {
+        extern volatile int bm_pad_fire, bm_pad_fire2, bm_pad_up, bm_pad_auto, bm_pad_menu;
         if (osd_learn == item) { s = osd_en() ? "press a button..." : "Taste druecken..."; break; }
         int b = item == OI_PAD_FIRE ? bm_pad_fire : item == OI_PAD_FIRE2 ? bm_pad_fire2
-              : item == OI_PAD_UP ? bm_pad_up : bm_pad_auto;
+              : item == OI_PAD_UP ? bm_pad_up : item == OI_PAD_MENU ? bm_pad_menu : bm_pad_auto;
         if (!b) { s = osd_en() ? "none" : "keine"; break; }
         const char *t = osd_en() ? "Button " : "Taste ";
         char *p = buf;
@@ -3124,10 +3146,10 @@ static void osd_change(int item, int dir)
         else osd_bt_forget = 1;
         return;
     }
-    case OI_PAD_FIRE: case OI_PAD_FIRE2: case OI_PAD_UP: case OI_PAD_AUTO: {
-        extern volatile int bm_pad_fire, bm_pad_fire2, bm_pad_up, bm_pad_auto;
+    case OI_PAD_FIRE: case OI_PAD_FIRE2: case OI_PAD_UP: case OI_PAD_AUTO: case OI_PAD_MENU: {
+        extern volatile int bm_pad_fire, bm_pad_fire2, bm_pad_up, bm_pad_auto, bm_pad_menu;
         volatile int *b = item == OI_PAD_FIRE ? &bm_pad_fire : item == OI_PAD_FIRE2 ? &bm_pad_fire2
-                        : item == OI_PAD_UP ? &bm_pad_up : &bm_pad_auto;
+                        : item == OI_PAD_UP ? &bm_pad_up : item == OI_PAD_MENU ? &bm_pad_menu : &bm_pad_auto;
         *b = (*b + 13 + dir) % 13;               /* none, buttons 1-12 */
         osd_learn = 0;
         return;
@@ -3468,7 +3490,7 @@ static void osd_enter(void)
         osd_act_result = bm_osd_save_restart(d);
         return;
     }
-    if (it == OI_PAD_FIRE || it == OI_PAD_FIRE2 || it == OI_PAD_UP || it == OI_PAD_AUTO) {
+    if (it == OI_PAD_FIRE || it == OI_PAD_FIRE2 || it == OI_PAD_UP || it == OI_PAD_AUTO || it == OI_PAD_MENU) {
         extern volatile uint32_t bm_pad_raw;
         osd_learn = osd_learn == it ? 0 : it;     /* Enter again: stop waiting */
         osd_learn_prev = bm_pad_raw;
@@ -3560,14 +3582,14 @@ void aga_osd_tick(void)
     if (!osd_open) { osd_rep_code = 0; osd_learn = 0; return; }
     if (osd_learn) {   /* a pad button that was not held when learning began */
         extern volatile uint32_t bm_pad_raw;
-        extern volatile int bm_pad_fire, bm_pad_fire2, bm_pad_up, bm_pad_auto;
+        extern volatile int bm_pad_fire, bm_pad_fire2, bm_pad_up, bm_pad_auto, bm_pad_menu;
         uint32_t r = bm_pad_raw, nw = r & ~osd_learn_prev;
         osd_learn_prev &= r;                      /* released ones count again */
         if (nw) {
             int b = 1;
             while (!(nw & 1u) && b < 32) { nw >>= 1; b++; }
             volatile int *t = osd_learn == OI_PAD_FIRE ? &bm_pad_fire : osd_learn == OI_PAD_FIRE2 ? &bm_pad_fire2
-                            : osd_learn == OI_PAD_UP ? &bm_pad_up : &bm_pad_auto;
+                            : osd_learn == OI_PAD_UP ? &bm_pad_up : osd_learn == OI_PAD_MENU ? &bm_pad_menu : &bm_pad_auto;
             *t = b;
             osd_learn = 0;
         }
@@ -3719,7 +3741,7 @@ static void osd_set_open(int on)
         frf_osd_set_cpu_pause(1);               /* the Amiga stands still while the menu is up */
     }
     else {
-        osd_reset_confirm=0;aga_osd_hide=0;osd_wait_release=0;
+        osd_reset_confirm=0;aga_osd_hide=osd_in_last?1:0;osd_wait_release=0;   /* v1.50: a pad button still held stays away from the game */
         if (!osd_paused) frf_osd_set_cpu_pause(0);   /* on again - unless Shift+F11 holds it */
     }
 }
@@ -3796,6 +3818,7 @@ void aga_osd_input(int in)
         return;
     }
     aga_osd_hide = 1;
+    if (osd_learn) { osd_wait_release = 1; return; }   /* v1.50: a button being learned is not a menu key */
     if (osd_wait_release) {                      /* što ga je otvorilo, prvo pušteno */
         if (in & (OSDI_A | OSDI_B | OSDI_SEL)) return;
         osd_wait_release = 0;

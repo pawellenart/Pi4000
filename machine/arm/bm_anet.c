@@ -311,6 +311,14 @@ static int lan_from_wlan(const uint8_t *e, uint32_t n)
         const uint8_t *d = l4 + 8;
         if (memcmp(d + 28, guest_mac, 6)) return 0;       /* the Pi's own lease */
         int t = dhcp_type(d, n - 14 - hl - 8);
+        struct netif *nf = bm_net_nif();
+        if ((t == 2 || t == 5) && nf && rd32(d + 16) == wlan_ip(nf)) {
+            /* v1.50: the router offers the Amiga the Pi's own address - it
+               cannot tell the two apart. Not passed on: the Pi stays reachable. */
+            static int told;
+            if (!told++) kprintf("[ANET] home network: the router offers the Amiga the Pi's own address - not taken\n");
+            return 1;
+        }
         if (t == 5 && rd32(d + 16) != lan_ip) {
             lan_ip = rd32(d + 16);
             kprintf("[ANET] home network: the Amiga is %u.%u.%u.%u\n", d[16], d[17], d[18], d[19]);
@@ -460,11 +468,21 @@ static void from_guest(uint8_t *e, uint32_t n)
 
 void bm_anet_attach(volatile struct bmhd_net *r)
 {
+    /* v1.50 (issue #21): from the board's serial number. It came from the
+       WLAN chip's address, which is not known yet this early: every Amiga
+       was 02:50:00:00:00:00, and a FritzBox would not take a fixed address
+       for that. Locally administered (02), the same at every start. */
+    extern uint32_t bm_board_serial(void);
     extern const uint8_t *bm_wlan_mac(void);
+    uint32_t ser = bm_board_serial();
     const uint8_t *m = bm_wlan_mac();
-    guest_mac[0] = 0x02;                        /* locally administered, from the Pi's own */
+    guest_mac[0] = 0x02;
     guest_mac[1] = 0x50;
-    for (int i = 2; i < 6; i++) guest_mac[i] = m ? m[i] : (uint8_t)(0x40 + i);
+    for (int i = 2; i < 6; i++)
+        guest_mac[i] = ser ? (uint8_t)(ser >> (8 * (5 - i))) : m ? m[i] : (uint8_t)(0x40 + i);
+    if (!(guest_mac[2] | guest_mac[3] | guest_mac[4] | guest_mac[5])) guest_mac[5] = 1;
+    kprintf("[ANET] the Amiga's Ethernet address %02x:%02x:%02x:%02x:%02x:%02x\n",
+            guest_mac[0], guest_mac[1], guest_mac[2], guest_mac[3], guest_mac[4], guest_mac[5]);
     for (int i = 0; i < 6; i++) r->mac[i] = guest_mac[i];
     r->rx_head = r->rx_tail = r->tx_head = r->tx_tail = 0;
     r->link = 0;
