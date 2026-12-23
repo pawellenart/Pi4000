@@ -917,6 +917,11 @@ void parse_cmdline(const char *cmdline)
         if (find_token(cmdline, "aga.nosleep"))
             aga_sleep = 0;
     }
+    {   /* 2W_Amiga: aga.irqhold - no catch-up while an interrupt is pending (test) */
+        extern int aga_irqhold;
+        if (find_token(cmdline, "aga.irqhold"))
+            aga_irqhold = 1;
+    }
     {
         /* aga.enter_stop=N: stop sandbox entry after step N. Bring-up aid -
            a failed entry needs a power cut, which resets the Pi and wipes the

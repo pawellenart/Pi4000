@@ -225,7 +225,7 @@ static void drain(void)
 
 static void second_line(void)
 {
-    static char l[1400]; char *p;
+    static char l[2000]; char *p;
     uint32_t u = __atomic_exchange_n(&bm_iv_usb_loop_us, 0u, __ATOMIC_ACQ_REL);
     uint32_t c = __atomic_exchange_n(&bm_iv_vcia_gap_us, 0u, __ATOMIC_ACQ_REL);
     uint32_t g = __atomic_exchange_n(&bm_iv_frame_gap_us, 0u, __ATOMIC_ACQ_REL);
@@ -263,6 +263,25 @@ static void second_line(void)
             p = lstr(p, " (Wechsel "); p = num(p, b[1], 1);
             p = lstr(p, "), BT-Ueberlaeufe bisher "); p = num(p, b[2], 1);
             p = lstr(p, ", Puffer voll bisher "); p = num(p, b[3], 1);
+        }
+    }
+    {   /* 2W_Amiga: CPU writes to BPLxPT on display lines, by where in the line they land
+           (before the fetch / inside it / in its last block, held back / after it), the
+           latest colour clock of each, and copper interrupts (COPER) that found the last
+           one still pending: a raster split the CPU missed */
+        extern volatile uint32_t aga_cpu_pt_n[4], aga_cpu_pt_hmax[4], aga_coper_n[2];
+        static uint32_t pt_was[4], co_was[2];
+        uint32_t d[4], h[4], cn = aga_coper_n[0] - co_was[0], cm = aga_coper_n[1] - co_was[1];
+        int any = 0;
+        for (int i = 0; i < 4; i++) { uint32_t v = aga_cpu_pt_n[i]; d[i] = v - pt_was[i]; pt_was[i] = v; h[i] = __atomic_exchange_n(&aga_cpu_pt_hmax[i], 0u, __ATOMIC_ACQ_REL); if (d[i]) any = 1; }
+        co_was[0] += cn; co_was[1] += cm;
+        if (any || cn) {
+            p = lstr(p, "\r\n          BPLxPT von CPU vor/in/letzter Block/nach Abruf ");
+            for (int i = 0; i < 4; i++) { if (i) *p++ = '/'; p = num(p, d[i], 1); }
+            p = lstr(p, " (spaetestes h ");
+            for (int i = 0; i < 4; i++) { if (i) *p++ = '/'; p = num(p, h[i], 1); }
+            p = lstr(p, "), COPER "); p = num(p, cn, 1);
+            p = lstr(p, ", davon verschmolzen "); p = num(p, cm, 1);
         }
     }
     char *first_end = p;   /* the rest only every 10 s: the file holds an hour, not two minutes */

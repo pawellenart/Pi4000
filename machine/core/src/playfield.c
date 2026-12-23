@@ -65,6 +65,11 @@ static const int fm_maxplanes[]= { 3, 2, 1, 0,  3, 3, 2, 0,  3,  3, 3, 0 };
 static const uint8_t seq8[8] = { 8, 4, 6, 2, 7, 3, 5, 1 };
 static const uint8_t seq4[4] = { 4, 2, 3, 1 };
 static const uint8_t seq2[2] = { 2, 1 };
+static void apply_cpu_pt(playfield_t *p);   /* 2W_Amiga */
+/* 2W_Amiga diagnostics for the log: CPU BPLxPT writes on display lines by where
+   they land - 0 before the line's fetch, 1 inside it (not the last block),
+   2 in the last block (held back), 3 after it - and the latest hpos of each */
+volatile uint32_t aga_cpu_pt_n[4], aga_cpu_pt_hmax[4];
 
 /* ravnine koje bitplane DMA sada dohvaća: BPLCON0-ove, ili nijednu kad
    ih je više nego što fetch mode ima slotova (WinUAE real_bitplane_number:
@@ -422,6 +427,30 @@ void pf_write(aga_t *a, uint32_t reg, uint16_t v, int hpos)
     if (reg >= BPL1PTH && reg < BPL1PTH + 32) {
         int n = (reg - BPL1PTH) >> 2;
         pf_sync(a, hpos);
+        /* 2W_Amiga: a CPU write (not the copper's) inside the line's last
+           fetch block waits until the fetch has ended. Lionheart's copper
+           interrupt handler waits for VHPOSR $xxD5 and then writes
+           BPL2PTL/BPL4PTL for the next band; on a 68000 those writes land
+           around $F0, after the last block ($D4-$DB with DDFSTOP $D0) has
+           fetched and added the modulos. Emu68 writes within a few colour
+           clocks of $D5, so - depending on the frame - the last fetch and
+           the modulo were added on top of the new pointer: cloud bands
+           flashed and the tiles in the water jumped while scrolling. */
+        if (!a->cop.in_move) {   /* 2W_Amiga diagnostics: where in the line the CPU's pointer writes land */
+            int c = p->fetch_active ? ((((p->fetch_cycle >> p->fetchstart_shift) + 1) << p->fetchstart_shift) >= p->fetch_total ? 2 : 1)
+                  : p->fetch_done ? 3 : 0;
+            if (c || (a->vpos >= 0x2C && a->vpos < 0x12C)) {
+                aga_cpu_pt_n[c]++;
+                if (hpos > (int)aga_cpu_pt_hmax[c]) aga_cpu_pt_hmax[c] = (uint32_t)hpos;
+            }
+        }
+        if (!a->cop.in_move && p->fetch_active &&
+            (((p->fetch_cycle >> p->fetchstart_shift) + 1) << p->fetchstart_shift) >= p->fetch_total) {
+            int k = 2 * n + ((reg & 2) ? 1 : 0);
+            p->cpu_pt_val[k] = v;
+            p->cpu_pt_pend |= 1u << k;
+            return;
+        }
         if ((reg & 2) == 0) p->bplpt[n] = (p->bplpt[n] & 0xFFFF) | ((uint32_t)(v & 0x01FF) << 16);
         else                p->bplpt[n] = (p->bplpt[n] & 0xFFFF0000u) | (v & 0xFFFE);
         return;
@@ -566,6 +595,7 @@ void pf_start_line(aga_t *a)
     if (a->vpos == p->diw_vstart) p->vdiw_ff = 1;
     p->vdiw = p->vdiw_ff && a->vpos >= a->vblank_end;
 
+    if (p->cpu_pt_pend) apply_cpu_pt(p);   /* 2W_Amiga: never carried past its line */
     p->fetch_active = 0;
     p->fetch_done = 0;
     p->mod_added = 0;
@@ -740,6 +770,21 @@ static inline __attribute__((always_inline)) void fetch_step(aga_t *a, int h, in
    nastavlja DMA slotove); ta dohvaćanja samo pomiču
    pokazivače, podaci padaju u horizontalni blanking, pa se preostali slotovi
    posljednjeg bloka dovršavaju ovdje odmah. */
+/* 2W_Amiga: the CPU's pointer writes held back by pf_write, in order of
+   register (high word before low word of each plane) */
+static void apply_cpu_pt(playfield_t *p)
+{
+    uint32_t m = p->cpu_pt_pend;
+    p->cpu_pt_pend = 0;
+    for (int k = 0; m; k++, m >>= 1) {
+        if (!(m & 1)) continue;
+        int n = k >> 1;
+        uint16_t v = p->cpu_pt_val[k];
+        if (!(k & 1)) p->bplpt[n] = (p->bplpt[n] & 0xFFFF) | ((uint32_t)(v & 0x01FF) << 16);
+        else          p->bplpt[n] = (p->bplpt[n] & 0xFFFF0000u) | (v & 0xFFFE);
+    }
+}
+
 static void end_fetch(aga_t *a, int h)
 {
     playfield_t *p = &a->pf;
@@ -748,6 +793,7 @@ static void end_fetch(aga_t *a, int h)
     p->fetch_done = 1;
     p->line_blocks = (p->fetch_cycle + p->fetchstart - 1) >> p->fetchstart_shift;
     add_modulos_once(a);
+    if (p->cpu_pt_pend) apply_cpu_pt(p);
 }
 
 void pf_sync(aga_t *a, int hpos)

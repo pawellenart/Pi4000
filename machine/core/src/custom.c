@@ -443,6 +443,7 @@ static void INTENA_write(aga_t *a, uint16_t v)
     aga_update_ipl(a);
 }
 
+volatile uint32_t aga_coper_n[2];   /* 2W_Amiga */
 static void INTREQ_write(aga_t *a, uint16_t v)
 {
     if (!(v & 0x8000) && (v & INTF_BLIT)) {
@@ -452,6 +453,9 @@ static void INTREQ_write(aga_t *a, uint16_t v)
     }
     /* R147: do not mask bit 14 off. SET/CLR commands may now latch or
        acknowledge the level-6 INTEN request just like other sources. */
+    /* 2W_Amiga diagnostics: COPER requests, and those that found the last
+       one still unacknowledged (two raster splits, one interrupt) */
+    if ((v & 0x8010) == 0x8010) { aga_coper_n[0]++; if (a->intreq & 0x0010) aga_coper_n[1]++; }
     setclr(&a->intreq, v);
     /* A BLIT acknowledge clears whatever completions it finds, as on the
        hardware. Two attempts to protect a program that starts its next blit

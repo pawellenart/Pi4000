@@ -86,6 +86,7 @@ int aga_enter_stop = 0;      /* aga.enter_stop=N na cmdlineu */
 int aga_loop_stop  = 0;      /* aga.loop_stop=N  na cmdlineu */
 int aga_leave_stop = 0;      /* aga.leave_stop=N na cmdlineu */
 int aga_use_mmu    = 0;      /* aga.mmu: stari MMU-remap put, ostavljen za A/B */
+int aga_irqhold    = 0;      /* 2W_Amiga: cmdline aga.irqhold (test), see the catch-up below */
 int aga_sleep      = 1;      /* BM-Amiga: timed waits sleep by default (aga_glue.h); cmdline aga.nosleep turns it off */
 uint32_t aga_nap_min = 0xFFFFFFFFu;   /* preostali ticks ispod kojih timed wait spinna (aga_evstream_on) */
 static volatile uint32_t last_chip_wr;   /* overlay: zadnja chip RAM adresa koju je 68k pisao */
@@ -2995,6 +2996,13 @@ void aga_chipset_main(void)
                behind). Close to real time it stays 2x - the music player
                bunching this was made against. */
             uint64_t floor_t = chunk_at + ((inc >> 32) >> ((cntvct() > next_ticks + freq / 500) ? 2 : 1));
+            /* 2W_Amiga, test switch aga.irqhold: while an interrupt is
+               pending, the beam moves no faster than real time, so a 68k that
+               takes a while to enter its handler does not find the beam 2x or
+               4x further on. Lionheart's raster splits (a COPER handler that
+               must write the next band's pointers before the next line) are
+               what this is tried against. */
+            if (aga_irqhold && aga_get_ipl(aga)) floor_t = chunk_at + (inc >> 32);
             uint64_t target = next_ticks > floor_t ? next_ticks : floor_t;
             /* BM-Amiga, power saving: while the 68k leaves the chipset alone
                (AmigaOS asleep on STOP between two vblanks, 2 ms without a
@@ -3011,6 +3019,20 @@ void aga_chipset_main(void)
                 idle_act = act_now; idle_since = cntvct(); idle_batch = 0;
             } else if (aga_sleep && (int64_t)(cntvct() - idle_since) > (int64_t)(freq / 500)
                        && !aga_audio_busy(aga)
+                       /* 2W_Amiga: and never past an interrupt the 68k is
+                          about to take. Lionheart's copper raises COPER at
+                          h $D4 and the handler waits for VHPOSR $xxD5, then
+                          writes BPLCON1, BPL2PTL/BPL4PTL and BPL2MOD for the
+                          next line - ~150 colour clocks before that line's
+                          fetch. In its PAUSE the 68k leaves the chipset alone
+                          for >2 ms before the cloud bands (line $31) and the
+                          bottom band ($E5), so a batch raced the beam on while
+                          the 68k woke up: the writes landed inside the next
+                          line's fetch and the whole band was drawn shifted
+                          ("clouds change every few frames", garbage in the
+                          water). Stopping here holds the beam at most one step
+                          past the interrupt until real time catches up. */
+                       && !aga_get_ipl(aga)
                        && ++idle_batch < 32u) {
                 /* Pi4000: never while Paula plays or audio interrupts are on.
                    A game waiting in a loop for its next vblank (Turrican 3's
