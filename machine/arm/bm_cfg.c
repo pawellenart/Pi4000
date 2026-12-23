@@ -883,6 +883,20 @@ static void card_load(void)
         { extern volatile int bm_cd_auto; bm_cd_auto = ieq(c, "on") || ieq(c, "an") || ieq(c, "1"); }
         kv_get(ini_text, "amiganet", c, sizeof c);   /* v1.47: lan = the Amiga's own address in the home network */
         { extern volatile int bm_anet_lan; bm_anet_lan = ieq(c, "lan"); }
+        {   /* v1.54: LEDs on GPIO pins (bm_led.c) - only set by hand in the ini */
+            extern volatile int bm_led_pin[3], bm_led_active_low, bm_led_power_dim;
+            static const char *const k[3] = { "led_power", "led_disk", "led_wlan" };
+            for (int i = 0; i < 3; i++) {
+                kv_get(ini_text, k[i], c, sizeof c);
+                int v = -1;
+                if (c[0] >= '0' && c[0] <= '9') { v = 0; for (const char *q = c; *q >= '0' && *q <= '9'; q++) v = v * 10 + (*q - '0'); }
+                bm_led_pin[i] = v;
+            }
+            kv_get(ini_text, "led_active_low", c, sizeof c);
+            bm_led_active_low = ieq(c, "on") || ieq(c, "an") || ieq(c, "1") || ieq(c, "yes");
+            kv_get(ini_text, "led_power_dim", c, sizeof c);
+            bm_led_power_dim = !(ieq(c, "off") || ieq(c, "aus") || ieq(c, "0") || ieq(c, "no"));
+        }
         kv_get(ini_text, "chipspeed", c, sizeof c);   /* v1.52 */
         bm_chip_fast = ieq(c, "fast") || ieq(c, "schnell");
         if (bm_chip_fast) kprintf("[BM-CFG] Chip RAM speed: fast (not held to 7 MHz)\n");

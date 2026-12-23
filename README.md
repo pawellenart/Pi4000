@@ -1,5 +1,12 @@
 # Pi4000
 
+<p align="center">
+  <a href="https://pi4000.com/"><b>🌐&nbsp;pi4000.com</b></a> – the website with all guides:
+  <a href="https://pi4000.com/download/">Download</a> ·
+  <a href="https://pi4000.com/">Get started</a> ·
+  <a href="https://pi4000.com/whats-new/">What's new</a>
+</p>
+
 > **Thank you** to **Paweł Lenart** (hrwath) and **nobody**, both from the
 > [English Amiga Board](https://eab.abime.net/), for their patches: the Pi 500, the A4000 Kickstarts,
 > a much faster chipset core and sprites, and many fixes. Details [below](#origins-thanks-and-licences).
@@ -102,6 +109,12 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
   (`ExecuteStartup=CPUSpeed A1200`, `ExecuteCleanup=CPUSpeed RESTORE`): a game
   runs like on an A1200, Workbench stays at full speed. In
   `amiga/hdd/tools/cpuspeed`, copy it to `C:` once
+- **WaitNet** (v1.54): waits in `S:User-Startup` until the Pi's WLAN is
+  connected, so an SMB share mounted at the start no longer comes too early.
+  In `amiga/hdd/tools/waitnet`, copy it to `C:` once
+- **LEDs in your own case** (v1.54): power, drive and WLAN LEDs on the Pi's
+  GPIO pins, set in `bm-amiga.ini` – the power LED dims with the audio filter,
+  as on the real Amiga ([docs/LEDS.md](docs/LEDS.md))
 - RTG (Picasso96) with the built-in graphics card **uaegfx** (like WinUAE):
   install Picasso96, choose "uaegfx", done – modes up to 1920x1080 in 8, 16 and
   32 bit, with a hardware mouse pointer (Pi 4/400). Picasso96 does not start next to

@@ -1731,6 +1731,14 @@ int aga_sandbox_leave(void)
 /* Pi4000 v1.09: PAL/NTSC now, from the menu (bm_cfg.c) - the machine's own
    standard for pacing, Chip RAM speed and the next Amiga reset, which
    then starts in it (Kickstart reads VPOSR again) */
+/* v1.56, core 3 from aga_video_present: the frame just finished was left
+   out (the HDMI picture had not taken the one before) - draw the next one
+   into the same page, never into the one on screen */
+void aga_glue_keep_page(void)
+{
+    if (aga) aga_keep_render_page(aga);
+}
+
 void aga_glue_standard_now(int ntsc)
 {
     aga_start_ntsc = ntsc ? 1 : 0;

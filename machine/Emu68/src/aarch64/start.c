@@ -590,6 +590,7 @@ void secondary_boot(void)
             { extern void bm_bt_service(void); bm_bt_service(); }   /* Bluetooth controllers (bm_bt.c) */
 #endif
             { extern void bm_net_service(void); bm_net_service(); }   /* v1.28: WLAN and the file page (bm_wlan.c, bm_net.c) */
+            { extern void bm_led_service(void); bm_led_service(); }   /* v1.54: LEDs on GPIO pins (bm_led.c) */
             { extern void frf_boot_dots_tick(void); frf_boot_dots_tick(); }   /* the three dots under the start picture */
             { extern void aga_lowchip_watch(void); aga_lowchip_watch(); }   /* v0.79: who writes AROS' trap area */
             aga_nap();

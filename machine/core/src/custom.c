@@ -1161,6 +1161,14 @@ void aga_set_framebuffers3(aga_t *a, uint32_t *f0, uint32_t *f1, uint32_t *f2)
     a->fb_count = 3; a->fb_cur = 0; a->fb_done = 0; a->fb_external = 1;
 }
 
+int aga_keep_render_page(aga_t *a)
+{
+    if (!a->fb_external || a->fb_count != 3 || a->weave_now || a->weave_done) return 0;
+    if (a->vpos >= a->vblank_end) return 0;      /* lines of this frame may be drawn already */
+    a->fb_cur = a->fb_done;
+    return 1;
+}
+
 /* Ask for frames to be skipped (drawn nothing, shown nothing new) while
    the host is behind real time. Takes effect at the next frame end. */
 void aga_set_frame_skip(aga_t *a, int on) { a->skip_req = on ? 1 : 0; }

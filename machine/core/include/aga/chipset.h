@@ -213,6 +213,12 @@ const uint32_t *aga_framebuffer(const aga_t *a);
 uint32_t *aga_framebuffer_live(aga_t *a);
 void      aga_set_framebuffers(aga_t *a, uint32_t *f0, uint32_t *f1);   /* render into the caller's pages */
 void      aga_set_framebuffers3(aga_t *a, uint32_t *f0, uint32_t *f1, uint32_t *f2); /* tear-free HVS triple buffer */
+/* The frame just finished was not shown (the HDMI picture had not taken the
+   one before yet): draw the next frame into that same page again, so the
+   renderer never moves on to the page the display is scanning. Only at the
+   top of a frame, before any line is drawn; not while frames are woven.
+   Returns 1 when the page was kept. */
+int       aga_keep_render_page(aga_t *a);
 
 /* ---- audio ---------------------------------------------------------------- */
 /* Pull `frames` stereo 16-bit samples at `rate` Hz. Returns frames produced. */

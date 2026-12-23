@@ -1740,6 +1740,7 @@ static volatile uint32_t show_lock;            /* core 2 and core 3 in show_fram
 static volatile uint32_t flip_drops;           /* v1.16: presents dropped, the last list not latched yet (log) */
 uint32_t aga_video_flip_drops(void) { return flip_drops; }
 static void show_frame_nl(uintptr_t frame_phys, int compose_hud);
+static int show_dropped;                        /* the last show_frame left its frame out */
 static volatile uint64_t last_present_t;        /* core 3 last offered a frame */
 static uintptr_t last_phys;                     /* core 3's last page, and when */
 static volatile uint64_t last_show_t;
@@ -1800,8 +1801,18 @@ static void show_frame_nl(uintptr_t frame_phys, int compose_hud)
            flickered every time present and refresh drifted across each
            other (2026-12-10, since v1.25 lets them drift). Core 3 has the
            time - about 6 ms of work per 20 ms frame. */
-        if (active == block && hvs_gen != 4 && wait_latched(cur_list, 25000)) active = reg_rd(REG_DISPLACT1);
-        if (active == block && (hvs_gen == 4 || drop_run < 2)) { drop_run++; flip_drops++; return; }
+        /* v1.56: no longer waited for on a plain picture. The wait held core 3
+           until the next HDMI refresh, so the chipset could never finish more
+           frames than the screen shows: an NTSC picture (59.3 frames) on a
+           50 Hz screen ran at 50 frames - the whole emulated machine at 84%,
+           and the HDMI sound, made from emulated time, ran dry 3-4 times a
+           second (issue #27: AmigaVision switched to NTSC, the MOD crackled).
+           Now the frame is left out and the chipset draws the next one into
+           the same page again (aga_keep_render_page): never into the page
+           being scanned, which is what the wait was for. A woven frame (two
+           pages as one) cannot be kept that way and still waits. */
+        if (active == block && hvs_gen != 4 && frame_woven && wait_latched(cur_list, 25000)) active = reg_rd(REG_DISPLACT1);
+        if (active == block && (hvs_gen == 4 || drop_run < 2)) { drop_run++; flip_drops++; show_dropped = 1; return; }
         drop_run = 0;
 
         /* The current HDMI refresh is now committed to cur_list. The
@@ -5893,7 +5904,13 @@ void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, u
         aga_rgbout_frame(rgb, rgb_pitch, frame_woven ? -1 : page);
         return;
     }
+    show_dropped = 0;
     show_frame(fb_phys + (uintptr_t)page * FB_BYTES, (ovl_on && !frame_woven) || osd_enabled());
+    if (show_dropped && !frame_woven) {
+        /* v1.56: not shown - the next frame goes into this page again */
+        extern void aga_glue_keep_page(void);
+        aga_glue_keep_page();
+    }
     fb_page = page;
     {
         static uint32_t check_n;

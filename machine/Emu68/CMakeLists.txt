@@ -603,6 +603,7 @@ if(AGA_PISTORM)
             ${AGA_PISTORM}/arm/bm_rtc.c
             ${AGA_PISTORM}/arm/bm_shot.c
             ${AGA_PISTORM}/arm/bm_bt.c
+            ${AGA_PISTORM}/arm/bm_led.c
         )
         set_source_files_properties(
             ${AGA_PISTORM}/arm/bm_sd.c
@@ -615,6 +616,7 @@ if(AGA_PISTORM)
             ${AGA_PISTORM}/arm/bm_rtc.c
             ${AGA_PISTORM}/arm/bm_shot.c
             ${AGA_PISTORM}/arm/bm_bt.c
+            ${AGA_PISTORM}/arm/bm_led.c
             PROPERTIES COMPILE_FLAGS "-Wno-unused-parameter -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0")
         # Pi4000: the Pi 4 / Pi 400 has no DWC2 USB stack - its own xHCI (VL805)
         if(NOT FRF_USB_HOST)
