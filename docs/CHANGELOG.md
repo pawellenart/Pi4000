@@ -2,6 +2,10 @@
 
 Newest version at the top. Each section can be copied as it is into the text of a release.
 
+## Not released yet
+
+- **"Software Failure, DH0" when writing to a hard disk image** (all models): copying a file to a hard disk image could stop the file system with error 80000004 or 8000000B, most often with a very big file on the disk. The hard disk driver did the whole transfer on the stack of the program that asked for it, and Kickstart 3.1's file system has only 512 bytes there. The driver now does the transfers in a task of its own, as other Amiga drivers do.
+
 ## v1.59
 
 - **WLAN figures in the log** (issue #39: about 1 MB/s from the network share on a Pi 4, against 3–3.5 MB/s on a Pi 500): with `amiga/sys/log.txt` on, every second in which at least 64 KB go over WLAN gets a line with what went out and came in over the WLAN chip's bus, how long that took, how much of it was the copy through the controller's data port, and the single register commands between. With the SD card line it shows where a slow copy loses its time.
