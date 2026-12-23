@@ -131,7 +131,8 @@ static int controller_up(uintptr_t b)
 /* The driver keeps one controller's state in its own variables. They are
    swapped here; all USB runs on one core at a time. */
 #define STATE(X) X(xhci) X(op) X(rt) X(db) X(ports) X(maxslots) X(csz) X(dcbaa) X(cmd) X(evt) X(erst) \
-                 X(eps) X(neps) X(ua) X(ports_done)
+                 X(eps) X(neps) X(ua) X(ports_done) \
+                 X(devs) X(hubs) X(slot_out) X(slot_in) X(slot_ep0) X(msc)   /* v1.57 */
 #define CONTROLLERS 2
 static struct {
     int ready;
@@ -233,7 +234,8 @@ void bm_xhci_main(void)
                 evt_other(e); evt_done();
             }
             ua_service();
-            if (again) scan_ports();                                 /* a device plugged in later */
+            msc_service();                                           /* v1.57: the stick's sectors for core 2 */
+            if (again) { scan_ports(); scan_hubs(); }                /* a device plugged in or out */
         }
         if (bm_xhci_take_reboot()) bm_pi_reboot();
         udelay(200);

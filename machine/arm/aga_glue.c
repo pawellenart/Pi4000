@@ -86,6 +86,7 @@ int aga_enter_stop = 0;      /* aga.enter_stop=N na cmdlineu */
 int aga_loop_stop  = 0;      /* aga.loop_stop=N  na cmdlineu */
 int aga_leave_stop = 0;      /* aga.leave_stop=N na cmdlineu */
 int aga_use_mmu    = 0;      /* aga.mmu: stari MMU-remap put, ostavljen za A/B */
+int aga_irqhold    = 0;      /* 2W_Amiga: cmdline aga.irqhold (test), see the catch-up below */
 int aga_sleep      = 1;      /* BM-Amiga: timed waits sleep by default (aga_glue.h); cmdline aga.nosleep turns it off */
 uint32_t aga_nap_min = 0xFFFFFFFFu;   /* preostali ticks ispod kojih timed wait spinna (aga_evstream_on) */
 static volatile uint32_t last_chip_wr;   /* overlay: zadnja chip RAM adresa koju je 68k pisao */
@@ -185,6 +186,23 @@ static volatile uint16_t frf_joydat[2];
 static volatile uint8_t frf_fire_bits;
 static volatile uint8_t frf_mouse_buttons;
 static volatile uint8_t frf_mouse_x, frf_mouse_y;
+/* v1.57: GPIO joysticks (bm_gpio_joy.c, PR #33): 0 none, 1 stick 1 on port 2,
+   2 also stick 2 on port 1 - then port 1 is shared with the USB mouse
+   (bm_port1.h): a stick takes it over, the mouse gets it back once the
+   stick is neutral and the mouse moves or a button is pressed afresh.
+   Set once by core 2 at the start; 0 = everything as before. */
+#include "bm_port1.h"
+volatile int bm_gpio_joy_mode;
+static struct bm_port1 port1;
+static inline int port1_shared(void)
+{
+    return __atomic_load_n(&bm_gpio_joy_mode, __ATOMIC_ACQUIRE) == 2;
+}
+static inline uint8_t port1_buttons(void)
+{
+    if (port1_shared()) return (uint8_t)bm_p1_buttons(bm_p1_read(&port1));
+    return __atomic_load_n(&frf_mouse_buttons, __ATOMIC_ACQUIRE);
+}
 /* Host input -> emulated Amiga readback telemetry. Atomic because Pi3
    TinyUSB lives on CPU1 and 68k custom register emulation on CPU0. */
 static volatile uint32_t frf_guest_joy1_reads, frf_guest_ciaa_reads;
@@ -249,27 +267,33 @@ static int autofire_phase(void)
     uint64_t frame = t / (f / 50u);
     return ((frame / half[r < 3 ? r : 1]) & 1u) == 0;
 }
-static uint8_t frf_virtual_ciaa_buttons_value(void)
+static uint8_t frf_virtual_ciaa_buttons_value(uint8_t buttons)
 {
     extern volatile int bm_kb_auto;
     uint8_t v = 0xC0u;
     uint8_t ab = __atomic_load_n(&pad_auto_bits, __ATOMIC_ACQUIRE);
     int kf = __atomic_load_n(&kbjoy_fire, __ATOMIC_ACQUIRE);
     int ph = (ab || (kf && bm_kb_auto)) ? autofire_phase() : 0;
-    if ((frf_fire_bits & 1u) || ((ab & 1u) && ph)) v &= (uint8_t)~0x40u;
-    if ((frf_fire_bits & 2u) || (kf && (!bm_kb_auto || ph)) || ((ab & 2u) && ph)) v &= (uint8_t)~0x80u;
+    uint8_t fire = __atomic_load_n(&frf_fire_bits, __ATOMIC_ACQUIRE);
+    if (port1_shared()) fire = (uint8_t)((fire & 2u) | (buttons & 1u));
+    if ((fire & 1u) || ((ab & 1u) && ph)) v &= (uint8_t)~0x40u;
+    if ((fire & 2u) || (kf && (!bm_kb_auto || ph)) || ((ab & 2u) && ph)) v &= (uint8_t)~0x80u;
     return v;
 }
 uint8_t aga_virtual_ciaa_buttons(void)
 {
     __atomic_fetch_add(&frf_guest_ciaa_reads,1u,__ATOMIC_RELAXED);
-    return frf_virtual_ciaa_buttons_value();
+    return frf_virtual_ciaa_buttons_value(port1_buttons());
 }
 void aga_virtual_joy_set(int port, uint16_t joydat, int fire)
 {
     if ((unsigned)port > 1u) return;
     {   extern int bm_osd_off_state(void);
         if (bm_osd_off_state()) { joydat = 0; fire = 0; }   /* switching off: no more input */
+    }
+    if (port == 0 && port1_shared()) {                    /* v1.57: shared with the mouse */
+        bm_p1_joystick(&port1, joydat, fire);
+        return;
     }
     __atomic_store_n(&frf_joydat[port], joydat, __ATOMIC_RELEASE);
     if(port==1)
@@ -295,13 +319,17 @@ void aga_virtual_pad_buttons(int port,uint32_t buttons)
  {
     extern volatile int bm_pad_port1, bm_pad_menu_held;
     if(port==(bm_pad_port1?0:1)){
-        uint16_t j=__atomic_load_n(&frf_joydat[port],__ATOMIC_ACQUIRE);
+        /* v1.57: port 1 shared with the mouse keeps the stick's directions
+           in the low two bits of each counter byte (bm_port1.h) */
+        uint16_t j=(port==0&&port1_shared())?(uint16_t)(bm_p1_read(&port1)&0x0303u)
+                                            :__atomic_load_n(&frf_joydat[port],__ATOMIC_ACQUIRE);
         int l=!!(j&0x0200u),r=!!(j&0x0002u),u=l^!!(j&0x0100u),d=r^!!(j&0x0001u);
         int in=(u?OSDI_UP:0)|(d?OSDI_DOWN:0)|(l?OSDI_LEFT:0)|(r?OSDI_RIGHT:0)
               |((buttons&1u)?OSDI_A:0)|((buttons&2u)?OSDI_B:0)|(bm_pad_menu_held?OSDI_SEL:0);
         aga_osd_input(in);
         if(aga_osd_hide){                         /* the menu has the pad */
-            __atomic_store_n(&frf_joydat[port],0,__ATOMIC_RELEASE);
+            if(port==0&&port1_shared())bm_p1_joystick(&port1,0,0);
+            else __atomic_store_n(&frf_joydat[port],0,__ATOMIC_RELEASE);
             __atomic_fetch_and(&frf_fire_bits,(uint8_t)~(1u<<port),__ATOMIC_ACQ_REL);
             __atomic_store_n(&frf_pad_potgor[port],0,__ATOMIC_RELEASE);
         }
@@ -312,6 +340,11 @@ void aga_virtual_mouse_update(int dx, int dy, unsigned buttons)
 {
     extern int bm_osd_off_state(void);
     if (bm_osd_off_state()) { dx = 0; dy = 0; buttons = 0; }   /* switching off: no more input */
+    if (port1_shared()) {                                 /* v1.57: shared with stick 2 */
+        extern volatile int bm_mouse_pct;
+        bm_p1_mouse(&port1, dx, dy, buttons, bm_mouse_pct);
+        return;
+    }
     {   /* Pi4000: mouse speed (F11 > Controller), the remainder carried on */
         extern volatile int bm_mouse_pct;
         static int rx, ry;
@@ -331,10 +364,9 @@ void aga_virtual_mouse_update(int dx, int dy, unsigned buttons)
     if (buttons & 1u) __atomic_fetch_or(&frf_fire_bits, 1u, __ATOMIC_ACQ_REL);
     else              __atomic_fetch_and(&frf_fire_bits, (uint8_t)~1u, __ATOMIC_ACQ_REL);
 }
-static uint16_t frf_virtual_potgor_value(void)
+static uint16_t frf_virtual_potgor_value(uint8_t mb)
 {
     uint16_t pg = __atomic_load_n(&frf_potgo, __ATOMIC_ACQUIRE);
-    uint8_t mb = __atomic_load_n(&frf_mouse_buttons, __ATOMIC_ACQUIRE);
     extern int frf_usb_early_startup_active(void);
     if (frf_usb_early_startup_active()) mb |= 3u;
     uint16_t pad = __atomic_load_n(&frf_pad_potgor[0],__ATOMIC_ACQUIRE) |
@@ -344,8 +376,9 @@ static uint16_t frf_virtual_potgor_value(void)
 
 void aga_virtual_pad_line_snapshot(uint8_t *pra, uint16_t *potgor)
 {
-    if (pra) *pra = frf_virtual_ciaa_buttons_value();
-    if (potgor) *potgor = frf_virtual_potgor_value();
+    uint8_t buttons = port1_buttons();
+    if (pra) *pra = frf_virtual_ciaa_buttons_value(buttons);
+    if (potgor) *potgor = frf_virtual_potgor_value(buttons);
 }
 
 #endif
@@ -357,12 +390,15 @@ static uint16_t hook_ext_read(void *u, uint32_t reg)
     /* FRF v0.10.15 STANDALONE FIREWALL.
        ext_read is now a host-input/default provider only.  No register read
        may escape to ps_read_* or to a donor Amiga chipset. */
-    if (reg == JOY0DAT) return __atomic_load_n(&frf_joydat[0], __ATOMIC_ACQUIRE);
+    if (reg == JOY0DAT) {
+        if (port1_shared()) return (uint16_t)bm_p1_read(&port1);
+        return __atomic_load_n(&frf_joydat[0], __ATOMIC_ACQUIRE);
+    }
     if (reg == JOY1DAT) {
         __atomic_fetch_add(&frf_guest_joy1_reads,1u,__ATOMIC_RELAXED);
         return joy1_with_keys(__atomic_load_n(&frf_joydat[1], __ATOMIC_ACQUIRE));
     }
-    if (reg == POTGOR) return frf_virtual_potgor_value();
+    if (reg == POTGOR) return frf_virtual_potgor_value(port1_buttons());
     /* No receive-side serial device is attached. Real Paula reports the
        transmitter empty/shift-register empty bits; returning $FFFF here was
        a hybrid stub leak and is not a valid virtual-Paula state. */
@@ -1731,6 +1767,14 @@ int aga_sandbox_leave(void)
 /* Pi4000 v1.09: PAL/NTSC now, from the menu (bm_cfg.c) - the machine's own
    standard for pacing, Chip RAM speed and the next Amiga reset, which
    then starts in it (Kickstart reads VPOSR again) */
+/* v1.56, core 3 from aga_video_present: the frame just finished was left
+   out (the HDMI picture had not taken the one before) - draw the next one
+   into the same page, never into the one on screen */
+void aga_glue_keep_page(void)
+{
+    if (aga) aga_keep_render_page(aga);
+}
+
 void aga_glue_standard_now(int ntsc)
 {
     aga_start_ntsc = ntsc ? 1 : 0;
@@ -2952,6 +2996,13 @@ void aga_chipset_main(void)
                behind). Close to real time it stays 2x - the music player
                bunching this was made against. */
             uint64_t floor_t = chunk_at + ((inc >> 32) >> ((cntvct() > next_ticks + freq / 500) ? 2 : 1));
+            /* 2W_Amiga, test switch aga.irqhold: while an interrupt is
+               pending, the beam moves no faster than real time, so a 68k that
+               takes a while to enter its handler does not find the beam 2x or
+               4x further on. Lionheart's raster splits (a COPER handler that
+               must write the next band's pointers before the next line) are
+               what this is tried against. */
+            if (aga_irqhold && aga_get_ipl(aga)) floor_t = chunk_at + (inc >> 32);
             uint64_t target = next_ticks > floor_t ? next_ticks : floor_t;
             /* BM-Amiga, power saving: while the 68k leaves the chipset alone
                (AmigaOS asleep on STOP between two vblanks, 2 ms without a
@@ -2968,6 +3019,20 @@ void aga_chipset_main(void)
                 idle_act = act_now; idle_since = cntvct(); idle_batch = 0;
             } else if (aga_sleep && (int64_t)(cntvct() - idle_since) > (int64_t)(freq / 500)
                        && !aga_audio_busy(aga)
+                       /* 2W_Amiga: and never past an interrupt the 68k is
+                          about to take. Lionheart's copper raises COPER at
+                          h $D4 and the handler waits for VHPOSR $xxD5, then
+                          writes BPLCON1, BPL2PTL/BPL4PTL and BPL2MOD for the
+                          next line - ~150 colour clocks before that line's
+                          fetch. In its PAUSE the 68k leaves the chipset alone
+                          for >2 ms before the cloud bands (line $31) and the
+                          bottom band ($E5), so a batch raced the beam on while
+                          the 68k woke up: the writes landed inside the next
+                          line's fetch and the whole band was drawn shifted
+                          ("clouds change every few frames", garbage in the
+                          water). Stopping here holds the beam at most one step
+                          past the interrupt until real time catches up. */
+                       && !aga_get_ipl(aga)
                        && ++idle_batch < 32u) {
                 /* Pi4000: never while Paula plays or audio interrupts are on.
                    A game waiting in a loop for its next vblank (Turrican 3's

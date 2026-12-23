@@ -31,6 +31,7 @@ for src in tests/*.c; do
     name=$(basename "$src" .c)
     extra=""
     case "$name" in
+        test_pi4_gpio_port1) extra="-pthread" ;;
         test_frf_guest_reset_keys)
             echo "int bm_kbjoy_layout; volatile int bm_rctrl_ramiga;" > "$T/stub.c"
             extra="machine/Emu68/src/frf_usb/native/frf_native_keyboard.c $T/stub.c" ;;
@@ -52,6 +53,9 @@ done
 for fs in fat32 exfat; do
     bash tools/tests/run_fat_test.sh $fs > "$T/out" 2>&1; result "fat_test $fs" $? "$T/out"
 done
+bash tools/tests/run_led_test.sh > "$T/out" 2>&1; result "led_test" $? "$T/out"   # v1.54: GPIO LEDs
+sh tools/tests/keeppage/run.sh > "$T/out" 2>&1; result "keeppage" $? "$T/out"   # v1.56: NTSC on 50 Hz HDMI (#27)
+sh tools/tests/usb/run.sh > "$T/out" 2>&1; result "usb" $? "$T/out"   # v1.57: USB sticks, USB0: (#34)
 
 echo "$pass passed, $known known failure(s), $fail failed"
 [[ $fail == 0 ]]

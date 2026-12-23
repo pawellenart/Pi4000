@@ -31,6 +31,7 @@ static int done;
 static uint32_t rd(uint32_t a, int n) { uint32_t v = 0; for (int i = 0; i < n; i++) v = v << 8 | (a + i < MEMSZ ? mem[a + i] : 0); return v; }
 static void service(void);
 static void cpu_kernel(uint32_t r);
+static void net_kernel(void);
 static void wr(uint32_t a, uint32_t v, int n)
 {
     if (a == 0xdeadbeef && n == 1) { putchar((int)v); if (nlog < sizeof logbuf - 1) logbuf[nlog++] = (char)v; return; }
@@ -39,6 +40,7 @@ static void wr(uint32_t a, uint32_t v, int n)
     if (a >= MEMSZ) { printf("!! write %08x outside RAM\n", a); fails++; }
     if (a == PAGE + 0x10 && n == 4 && v0 == BMHD_REQ) service();
     if (a == PAGE + offsetof(struct bmhd_shared, cpu_req) && n == 4 && v0) cpu_kernel(v0);
+    if (a == PAGE + offsetof(struct bmhd_shared, net_req) && n == 4 && v0) net_kernel();
 }
 unsigned int m68k_read_memory_8(unsigned int a) { return rd(a, 1); }
 unsigned int m68k_read_memory_16(unsigned int a) { return rd(a, 2); }
@@ -82,6 +84,18 @@ static void cpu_kernel(uint32_t r)
     o = PAGE + offsetof(struct bmhd_shared, cpu_req);
     for (int i = 0; i < 4; i++) mem[o + i] = 0;
 }
+/* v1.54: the kernel's answer for C:WaitNet (tested there itself: hd_test cpu) */
+static uint32_t k_net_state, k_net_ip; static int k_nnet;
+static void net_kernel(void)
+{
+    k_nnet++;
+    uint32_t o = PAGE + offsetof(struct bmhd_shared, net_state);
+    for (int i = 0; i < 4; i++) mem[o + i] = (uint8_t)(k_net_state >> (24 - 8 * i));
+    o = PAGE + offsetof(struct bmhd_shared, net_ip);
+    for (int i = 0; i < 4; i++) mem[o + i] = (uint8_t)(k_net_ip >> (24 - 8 * i));
+    o = PAGE + offsetof(struct bmhd_shared, net_req);
+    for (int i = 0; i < 4; i++) mem[o + i] = 0;
+}
 static void put32be(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
 static uint32_t sum_fix(uint8_t *blk, uint32_t longs)    /* RDB checksum in long 2 */
 {
@@ -112,6 +126,10 @@ static void make_rdb(void)
     }
 }
 
+/* the driver's own task (AddTask) and the request BeginIO queued for it (PutMsg) */
+static uint32_t task, queued, s_do;
+static int n_queued;
+
 /* ---- exec ---------------------------------------------------------------- */
 static int illg(int op)
 {
@@ -132,6 +150,8 @@ static int illg(int op)
         case -168: n_intsrv++; return 1;                                /* AddIntServer */
         case -180: n_cause++; last_cause = R(M68K_REG_A1); return 1;     /* Cause */
         case -378: n_reply++; return 1;                                 /* ReplyMsg */
+        case -282: task = R(M68K_REG_A1); S(M68K_REG_D0, task); return 1;  /* AddTask */
+        case -366: queued = R(M68K_REG_A1); n_queued++; return 1;        /* PutMsg */
         case -132: case -138: case -120: case -126:                     /* Forbid Permit Disable Enable */
         case -558: case -564: case -570: return 1;                      /* semaphores */
         }
@@ -204,7 +224,13 @@ static int beginio(uint32_t io, uint32_t cmd, uint32_t data, uint32_t len, uint3
     wr(io + 32, actual, 4); wr(io + 36, len, 4); wr(io + 40, data, 4); wr(io + 44, off, 4);
     uint32_t r[16]; memcpy(r, R0, sizeof r);
     r[9] = io; r[14] = D;
+    queued = 0;
     call("BeginIO", s_beginio, r, 0, NULL);
+    if (queued) {                                       /* the driver's task does it: unit_do(d, io) */
+        uint32_t a[2] = { D, queued };
+        if (queued != io || rd(io + 30, 1) & 1) { printf("!! BeginIO queued the wrong request, or left IOF_QUICK set\n"); fails++; }
+        call("unit_do", s_do, R0, 2, a);
+    }
     return (int8_t)rd(io + 31, 1);
 }
 
@@ -244,7 +270,7 @@ int main(int argc, char **argv)
     FILE *f = fopen(argv[1], "rb"); size_t n = fread(mem + LOADAT, 1, 1 << 20, f); fclose(f);
     printf("bmhd.device %zu bytes, disk %u sectors\n", n, NBLK);
     wr(sym(argv[2], "bmhd_page"), PAGE, 4);
-    s_open = sym(argv[2], "open_stub"); s_beginio = sym(argv[2], "beginio_stub");
+    s_open = sym(argv[2], "open_stub"); s_beginio = sym(argv[2], "beginio_stub"); s_do = sym(argv[2], "unit_do");
     uint32_t s_init = sym(argv[2], "dev_init");
     wr(4, EXEC, 4);
     for (int lvo = 6; lvo < 1024; lvo += 6) wr(EXEC - lvo, 0x4afc, 2), wr(EXEC - lvo + 2, 0x4e75, 2);
@@ -272,6 +298,23 @@ int main(int argc, char **argv)
         uint32_t r[16]; memcpy(r, R0, sizeof r);
         r[9] = IO; r[0] = 0; r[1] = 0; r[14] = D;
         check(call("Open", s_open, r, 0, NULL) == 0 && rd(IO + 31, 1) == 0, "OpenDevice Einheit 0");
+    }
+    /* Kickstart's file system calls BeginIO on a stack of 512 bytes, from deep
+       inside: a transfer there and a task switch ran over its end */
+    {
+        const uint32_t top = 0x7f00;
+        int before = n_queued, low;
+        memset(mem + top - 1024, 0xa5, 1024);
+        beginio(IO, 2, DATA, 65536, 0, 0);
+        wr(IO + 28, 2, 2); wr(IO + 30, 1, 1); wr(IO + 36, 65536, 4); wr(IO + 40, DATA, 4); wr(IO + 44, 0, 4);
+        memset(mem + top - 1024, 0xa5, 1024);
+        uint32_t r[16]; memcpy(r, R0, sizeof r); r[9] = IO; r[14] = D;
+        call("BeginIO", s_beginio, r, 0, NULL);
+        for (low = 0; low < 1024 && mem[top - 1024 + low] == 0xa5; low++) ;
+        printf("    BeginIO: %d bytes of the caller's stack\n", 1024 - low);
+        check(task && n_queued == before + 2, "a read goes to the driver's own task");
+        check(1024 - low <= 64, "BeginIO needs at most 64 bytes of the caller's stack");
+        check(rd(task + 62, 4) - rd(task + 58, 4) >= 4096 && rd(task + 54, 4) == rd(task + 62, 4), "the task's own stack");
     }
     struct sres s;
     /* NSD: HD_SCSICMD is listed */
@@ -380,6 +423,13 @@ int main(int argc, char **argv)
         e = beginio(io, 2, DATA, 512, 0, 0);
         check(e == -3, "Steuer-Einheit: Lesen geht nicht (IOERR_NOCMD)");
         check(rd(PAGE + offsetof(struct bmhd_shared, cpu_req), 4) == 0, "cpu_req danach leer");
+        k_net_state = BMHD_NET_WAIT; k_net_ip = 0;
+        e = beginio(io, BMHD_CMD_NETSTATE, 0, 0, 0, 0);
+        check(!e && rd(io + 32, 4) == BMHD_NET_WAIT && k_nnet == 1, "WaitNet: noch kein Netz");
+        k_net_state = BMHD_NET_READY; k_net_ip = 0xc0a8b25f;
+        e = beginio(io, BMHD_CMD_NETSTATE, 0, 0, 0, 0);
+        check(!e && rd(io + 32, 4) == BMHD_NET_READY && rd(io + 44, 4) == 0xc0a8b25f, "WaitNet: Netz da, mit Adresse in io_Offset");
+        check(rd(PAGE + offsetof(struct bmhd_shared, net_req), 4) == 0, "net_req danach leer");
     }
     printf("\n%s: %u ok, %u Fehler\n", fails ? "FAILED" : "PASS", oks, fails);
     return fails ? 1 : 0;

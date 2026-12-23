@@ -590,6 +590,10 @@ void secondary_boot(void)
             { extern void bm_bt_service(void); bm_bt_service(); }   /* Bluetooth controllers (bm_bt.c) */
 #endif
             { extern void bm_net_service(void); bm_net_service(); }   /* v1.28: WLAN and the file page (bm_wlan.c, bm_net.c) */
+#ifdef BM_GPIO_JOY
+            { extern void bm_gpio_joy_service(void); bm_gpio_joy_service(); }   /* v1.57: GPIO joysticks, before the LEDs (bm_gpio_joy.c) */
+#endif
+            { extern void bm_led_service(void); bm_led_service(); }   /* v1.54: LEDs on GPIO pins (bm_led.c) */
             { extern void frf_boot_dots_tick(void); frf_boot_dots_tick(); }   /* the three dots under the start picture */
             { extern void aga_lowchip_watch(void); aga_lowchip_watch(); }   /* v0.79: who writes AROS' trap area */
             aga_nap();
@@ -912,6 +916,11 @@ void parse_cmdline(const char *cmdline)
         extern int aga_sleep;
         if (find_token(cmdline, "aga.nosleep"))
             aga_sleep = 0;
+    }
+    {   /* 2W_Amiga: aga.irqhold - no catch-up while an interrupt is pending (test) */
+        extern int aga_irqhold;
+        if (find_token(cmdline, "aga.irqhold"))
+            aga_irqhold = 1;
     }
     {
         /* aga.enter_stop=N: stop sandbox entry after step N. Bring-up aid -

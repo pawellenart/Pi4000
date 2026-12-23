@@ -883,6 +883,32 @@ static void card_load(void)
         { extern volatile int bm_cd_auto; bm_cd_auto = ieq(c, "on") || ieq(c, "an") || ieq(c, "1"); }
         kv_get(ini_text, "amiganet", c, sizeof c);   /* v1.47: lan = the Amiga's own address in the home network */
         { extern volatile int bm_anet_lan; bm_anet_lan = ieq(c, "lan"); }
+        {   /* v1.54: LEDs on GPIO pins (bm_led.c) - only set by hand in the ini */
+            extern volatile int bm_led_pin[3], bm_led_active_low, bm_led_power_dim;
+            static const char *const k[3] = { "led_power", "led_disk", "led_wlan" };
+            for (int i = 0; i < 3; i++) {
+                kv_get(ini_text, k[i], c, sizeof c);
+                int v = -1;
+                if (c[0] >= '0' && c[0] <= '9') { v = 0; for (const char *q = c; *q >= '0' && *q <= '9'; q++) v = v * 10 + (*q - '0'); }
+                bm_led_pin[i] = v;
+            }
+            kv_get(ini_text, "led_active_low", c, sizeof c);
+            bm_led_active_low = ieq(c, "on") || ieq(c, "an") || ieq(c, "1") || ieq(c, "yes");
+            kv_get(ini_text, "led_power_dim", c, sizeof c);
+            bm_led_power_dim = !(ieq(c, "off") || ieq(c, "aus") || ieq(c, "0") || ieq(c, "no"));
+        }
+        kv_get(ini_text, "gpiojoy", c, sizeof c);     /* v1.57: Atari joysticks on GPIO (bm_gpio_joy.c, PR #33) */
+        {
+            int v = (c[0] == '1' || c[0] == '2') && !c[1] ? c[0] - '0' : 0;
+#ifdef BM_GPIO_JOY
+            extern volatile int bm_gpio_joy_req;
+            bm_gpio_joy_req = v;
+#else
+            if (v) kprintf("[BM-CFG] gpiojoy=%d: GPIO joysticks are there on the Pi 4 and 400 only - ignored\n", v);
+#endif
+        }
+        kv_get(ini_text, "usbauto", c, sizeof c);     /* v1.57: mount a USB stick when plugged in */
+        { extern volatile int bm_usb_auto; bm_usb_auto = ieq(c, "on") || ieq(c, "an") || ieq(c, "1"); }
         kv_get(ini_text, "chipspeed", c, sizeof c);   /* v1.52 */
         bm_chip_fast = ieq(c, "fast") || ieq(c, "schnell");
         if (bm_chip_fast) kprintf("[BM-CFG] Chip RAM speed: fast (not held to 7 MHz)\n");
@@ -2150,6 +2176,7 @@ int bm_osd_save_restart(const int disp[BMD_N])
         kv_set(ini_text, &ini_len, 4096, "rctrl", bm_rctrl_ramiga ? "amiga" : "ctrl");
         { extern volatile int bm_anet_lan; kv_set(ini_text, &ini_len, 4096, "amiganet", bm_anet_lan ? "lan" : "nat"); }
         { extern volatile int bm_cd_auto; kv_set(ini_text, &ini_len, 4096, "cd0auto", bm_cd_auto ? "on" : "off"); }
+        { extern volatile int bm_usb_auto; kv_set(ini_text, &ini_len, 4096, "usbauto", bm_usb_auto ? "on" : "off"); }
     }
     {   char t[4] = { (char)('0' + pi_clock_pct / 100), (char)('0' + pi_clock_pct / 10 % 10), (char)('0' + pi_clock_pct % 10), 0 };
         kv_set(ini_text, &ini_len, 4096, "takt", pi_clock_pct == 100 ? "100" : t + 1); }

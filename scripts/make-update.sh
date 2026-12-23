@@ -72,21 +72,23 @@ while IFS= read -r -d '' f; do
         mkdir -p "$P/$(dirname "$r")"; cp "$f" "$P/$r"; changed="$changed $r"
     fi
 done < <(find "$W/new" -type f -print0)
-# v1.52: new or changed tools for the Amiga (amiga/hdd/tools on the drive
-# PI4000, e.g. CPUSpeed) - the first start copied the old ones, so they come
+# v1.52: the tools for the Amiga (amiga/hdd/tools on the drive PI4000, e.g.
+# CPUSpeed, WaitNet) - the first start copied the old ones, so they come
 # along in their own folder PI4000. Only the tools: the other starter files
 # hold the user's settings.
-tools=""
+# v1.57: ALL of them, every time, not only the new or changed ones. A card
+# that skipped a version (v1.53 updated with the v1.55 package) never got
+# WaitNet, which came with v1.54 (issue #21). The ones that changed since
+# the previous version are still named in UPDATE.txt.
+tools=""; newtools=""
 T="$W/new/pi4000/daten/amiga/hdd/tools"
 if [[ -d "$T" ]]; then
     while IFS= read -r -d '' f; do
         r="${f#$W/new/pi4000/daten/}"
-        if ! cmp -s "$f" "$W/old/pi4000/daten/$r"; then
-            mkdir -p "$W/pkg/PI4000/$(dirname "$r")"; cp "$f" "$W/pkg/PI4000/$r"; tools="$tools $r"
-        fi
-    done < <(find "$T" -type f -print0)
+        mkdir -p "$W/pkg/PI4000/$(dirname "$r")"; cp "$f" "$W/pkg/PI4000/$r"; tools="$tools $r"
+        if ! cmp -s "$f" "$W/old/pi4000/daten/$r"; then newtools="$newtools $r"; fi
+    done < <(find "$T" -type f -print0 | sort -z)
 fi
-
 {
 cat <<TEXT
 Pi4000 v${VERSION} - update package for a card with Pi4000 v${PREV_V}
@@ -103,11 +105,17 @@ TEXT
 step=4
 if [[ -n "$tools" ]]; then
 cat <<TEXT
-4. New Amiga tools: copy the folder "amiga" from the folder PI4000 of this
+4. The Amiga tools: copy the folder "amiga" from the folder PI4000 of this
    package onto the drive PI4000 (the big one with your Amiga files) and let
-   it replace the files there. Only files in amiga/hdd/tools are in it:
+   it replace the files there. Only the tools in amiga/hdd/tools are in it -
+   all of them, so a card that skipped a version gets every tool too.
 TEXT
-for t in $tools; do echo "     $t"; done
+if [[ -n "$newtools" ]]; then
+echo "   New or changed since v${PREV_V}:"
+for t in $newtools; do echo "     $t"; done
+else
+echo "   None of them changed since v${PREV_V}."
+fi
 step=5
 fi
 cat <<TEXT
@@ -124,4 +132,5 @@ rm -f "$PKG"
 echo "Update package: $PKG ($(du -k "$PKG" | cut -f1) KB) for v$PREV_V -> v$VERSION"
 echo "  always:  $always"
 echo "  changed:${changed:- none}"
-echo "  tools:  ${tools:- none}"
+echo "  tools:   $(echo $tools | wc -w) file(s), all of amiga/hdd/tools"
+echo "  new:    ${newtools:- none}"

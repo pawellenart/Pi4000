@@ -244,6 +244,10 @@ static void vl805_notify(void)
 #define TRB_ENABLE_SLOT 9
 #define TRB_ADDRESS    11
 #define TRB_CONFIG_EP  12
+#define TRB_DISABLE_SLOT 10
+#define TRB_RESET_EP   14
+#define TRB_STOP_EP    15
+#define TRB_SET_DEQ    16
 #define TRB_EV_TRANSFER 32
 #define TRB_EV_CMD     33
 #define TRB_EV_PORT    34
@@ -267,6 +271,20 @@ static void ring_init(struct ring *r, uint32_t n, int link)
         put(&l[0], (uint32_t)a); put(&l[1], (uint32_t)(a >> 32));
         put(&l[2], 0);
         put(&l[3], (TRB_LINK << 10) | 2u);                           /* toggle cycle, cycle 0 for now */
+    }
+}
+/* v1.57: the same, on memory a ring had before (a device plugged in again
+   gets its slot's old rings and contexts back: dma_alloc never frees) */
+static void ring_init_at(struct ring *r, volatile struct trb *mem, uint32_t n, int link)
+{
+    memset((void *)mem, 0, n * 16u);
+    r->t = mem; r->n = n; r->i = 0; r->cyc = 1;
+    if (link) {
+        volatile uint32_t *l = r->t[n - 1].d;
+        uint64_t a = dma_addr(r->t);
+        put(&l[0], (uint32_t)a); put(&l[1], (uint32_t)(a >> 32));
+        put(&l[2], 0);
+        put(&l[3], (TRB_LINK << 10) | 2u);
     }
 }
 /* one TRB on a ring with a link at its end */
@@ -313,6 +331,7 @@ struct hidep {
 #define MAXEP 8
 static struct hidep eps[MAXEP];
 static int neps;
+volatile uint8_t bm_xhci_keyboards, bm_xhci_mice;
 
 static void hid_report(struct hidep *e, const uint8_t *d, uint32_t n);
 static void hid_queue(struct hidep *e)
@@ -343,6 +362,7 @@ static void evt_other(volatile uint32_t *e)
     }
 }
 
+static uint32_t evt_left;                    /* v1.57: the last waited-for transfer's residue */
 /* wait for the event of one TRB (command or the last of a transfer); returns
    the completion code, -1 timeout; *out gets the event's dword 3 */
 static int evt_wait(volatile struct trb *trb, int want_type, uint32_t ms, uint32_t *out3)
@@ -355,6 +375,7 @@ static int evt_wait(volatile struct trb *trb, int want_type, uint32_t ms, uint32
         uint64_t p = get(&e[0]) | ((uint64_t)get(&e[1]) << 32);
         if (type == (uint32_t)want_type && p == a) {
             uint32_t code = get(&e[2]) >> 24, d3 = get(&e[3]);
+            evt_left = get(&e[2]) & 0xffffff;                        /* v1.57: bytes not moved */
             evt_done();
             if (out3) *out3 = d3;
             return (int)code;
@@ -410,6 +431,29 @@ static void port_reset(int p)
 }
 
 static uint8_t *scratch;                     /* descriptors land here */
+
+/* ---- v1.57: devices that come and go ----------------------------------
+   Every slot in use, where it hangs (root port, route through hubs), so
+   that unplugging can let go of it: its endpoints, the stick, the slot.
+   Before v1.57 a device once seen stayed "seen" - unplugged and plugged in
+   again it was never set up anew. */
+static volatile uint8_t *slot_out[17], *slot_in[17];
+static volatile struct trb *slot_ep0[17];
+static struct { int used, rport, depth; uint32_t route; } devs[17];
+static void dev_add(int slot, int rport, uint32_t route, int depth)
+{
+    devs[slot].used = 1; devs[slot].rport = rport; devs[slot].route = route; devs[slot].depth = depth;
+}
+#define MAXHUB 4
+struct hubrec { int used, depth, nports; uint32_t route; uint16_t conn, tried; struct dev d; };
+static struct hubrec hubs[MAXHUB];
+static struct hubrec *hub_new(void)
+{
+    for (int i = 0; i < MAXHUB; i++) if (!hubs[i].used) { memset(&hubs[i], 0, sizeof hubs[i]); hubs[i].used = 1; return &hubs[i]; }
+    return 0;
+}
+
+
 
 /* a device on a root port, or behind a hub (route: the hub ports, 4 bits a
    tier; tt_*: the high-speed hub that translates for a full/low-speed one) */
@@ -597,13 +641,274 @@ static void ua_service(void)
 }
 
 /* a USB 2 hub: power its ports, reset what is plugged in, set that up */
-static void setup_hub(struct dev *d, uint32_t route, int depth)
+/* ---- v1.57: a USB stick (mass storage, Bulk-Only Transport) -------------
+   One stick at a time. Its two bulk endpoints get their own rings; the
+   commands are bm_msc.c's. Core 2 (bm_hd.c, the Amiga's drive USB0:) asks
+   for sectors through bm_usb_io(): the request waits here, on core 1, until
+   the loop below takes it. Read-only for now: writes are refused. */
+#include "bm_msc.h"
+#include "bm_usb.h"
+#define MSC_BUF (64u * 1024u)                /* one TRB: aligned, never across 64 KB */
+static struct {
+    int on, gone, slot, itf, in_ep, out_ep, in_dci, out_dci;
+    struct dev d;
+    struct ring rin, rout;
+    uint8_t *cbw, *csw, *buf;
+    volatile struct trb *rin_mem, *rout_mem;
+    struct bm_msc_io io;
+} msc;
+volatile struct bm_usb_stick bm_usb;         /* what the menu and bm_hd.c see */
+volatile int bm_usb_host = 1;                  /* this build has the drive USB0: (bm_hd.c) */
+static volatile struct { uint32_t seq, done, lba, n, wr; uint8_t *buf; int32_t res; } usb_req;
+static volatile uint32_t usb_lock;
+
+/* the TR dequeue pointer of an endpoint to where we put the next TRB */
+static void msc_ring_resync(struct ring *r, int dci)
 {
+    uint64_t a = dma_addr(&r->t[r->i]) | (uint64_t)r->cyc;
+    command((uint32_t)a, (uint32_t)(a >> 32), 0, (TRB_SET_DEQ << 10) | ((uint32_t)dci << 16) | ((uint32_t)msc.slot << 24), 0);
+}
+static int msc_bulk(int in, void *buf, uint32_t len, uint32_t *got)
+{
+    if (got) *got = 0;
+    if (msc.gone) return BM_MSC_ERR;
+    struct ring *r = in ? &msc.rin : &msc.rout;
+    int dci = in ? msc.in_dci : msc.out_dci;
+    uint64_t a = dma_addr(buf);
+    volatile struct trb *t = ring_put(r, (uint32_t)a, (uint32_t)(a >> 32), len,
+                                      (TRB_NORMAL << 10) | (1u << 5) | (in ? (1u << 2) : 0));   /* IOC, ISP on IN */
+    ring_db((uint32_t)msc.slot, (uint32_t)dci);
+    int c = evt_wait(t, TRB_EV_TRANSFER, len > 4096 ? 5000 : 2000, 0);
+    if (c == 1 || c == 13) { if (got) *got = len - (evt_left < len ? evt_left : len); return BM_MSC_OK; }
+    if (c == 6) return BM_MSC_STALL;
+    LOG("[USB] stick: transfer %s %u bytes, completion %d\n", in ? "in" : "out", len, c);
+    if (c < 0) {                                                     /* no answer: take the TRB back */
+        command(0, 0, 0, (TRB_STOP_EP << 10) | ((uint32_t)dci << 16) | ((uint32_t)msc.slot << 24), 0);
+        msc_ring_resync(r, dci);
+    } else {                                                         /* an error halts the endpoint */
+        command(0, 0, 0, (TRB_RESET_EP << 10) | ((uint32_t)dci << 16) | ((uint32_t)msc.slot << 24), 0);
+        msc_ring_resync(r, dci);
+    }
+    return BM_MSC_ERR;
+}
+static int msc_out(void *c, const void *buf, uint32_t len) { (void)c; return msc_bulk(0, (void *)buf, len, 0); }
+static int msc_in(void *c, void *buf, uint32_t len, uint32_t *got) { (void)c; return msc_bulk(1, buf, len, got); }
+static int msc_clear(void *c, int in)
+{
+    (void)c;
+    if (msc.gone) return -1;
+    int dci = in ? msc.in_dci : msc.out_dci;
+    command(0, 0, 0, (TRB_RESET_EP << 10) | ((uint32_t)dci << 16) | ((uint32_t)msc.slot << 24), 0);
+    msc_ring_resync(in ? &msc.rin : &msc.rout, dci);
+    return control(&msc.d, 0x02, 1, 0, (uint16_t)(in ? (0x80 | msc.in_ep) : msc.out_ep), 0, 0) == 1 ? 0 : -1;
+}
+static int msc_reset(void *c) { (void)c; return msc.gone ? -1 : control(&msc.d, 0x21, 0xFF, 0, (uint16_t)msc.itf, 0, 0) == 1 ? 0 : -1; }
+/* waiting, while the keyboard and mouse go on */
+static void msc_sleep(void *c, uint32_t ms)
+{
+    (void)c;
+    uint64_t end = now() + hz() * ms / 1000u;
+    while (now() < end) {
+        volatile uint32_t *e = evt_next();
+        if (e) { evt_other(e); evt_done(); } else udelay(200);
+    }
+}
+
+static void bm_usb_name(const char *v, const char *p)
+{
+    int k = 0;
+    for (int i = 0; v[i] && k < 20; i++) bm_usb.name[k++] = v[i];
+    if (k && p[0]) bm_usb.name[k++] = ' ';
+    for (int i = 0; p[i] && k < (int)sizeof bm_usb.name - 1; i++) bm_usb.name[k++] = p[i];
+    bm_usb.name[k] = 0;
+}
+
+static int msc_probe(struct dev *d, const uint8_t *c, uint32_t total, uint8_t cfgval, uint32_t route, int tt_slot)
+{
+    int itf = -1, ms = 0, ep_in = 0, ep_out = 0, mps_in = 0, mps_out = 0, burst_in = 0, burst_out = 0, last = 0, the_itf = -1;
+    for (uint32_t o = 0; o + 2 <= total && c[o] >= 2; o += c[o]) {
+        const uint8_t *x = c + o;
+        if (x[1] == 4 && x[0] >= 9) {
+            if (the_itf >= 0) break;                                 /* the first mass storage interface only */
+            itf = x[2]; ms = x[5] == 8 && x[6] == 6 && x[7] == 0x50; /* mass storage, SCSI, Bulk-Only */
+            ep_in = ep_out = 0; last = 0;
+        } else if (ms && x[1] == 5 && x[0] >= 7 && (x[3] & 3) == 2) {
+            int mp = (x[4] | x[5] << 8) & 0x7ff;
+            if (x[2] & 0x80) { ep_in = x[2] & 0xf; mps_in = mp; last = 1; } else { ep_out = x[2] & 0xf; mps_out = mp; last = 2; }
+            if (ep_in && ep_out) the_itf = itf;
+        } else if (ms && x[1] == 0x30 && x[0] >= 6) {                /* SuperSpeed companion: the burst */
+            if (last == 1) burst_in = x[2]; else if (last == 2) burst_out = x[2];
+        }
+    }
+    if (the_itf < 0) return 0;
+    if (msc.on || bm_usb.state != BM_USB_NONE) { LOG("[USB] a second stick - only one at a time\n"); return 1; }
+    control(d, 0x00, 9, cfgval, 0, 0, 0);                            /* SET_CONFIGURATION */
+    /* the two bulk endpoints */
+    if (!msc.rin_mem) {
+        msc.rin_mem = dma_alloc(64 * 16, 64); msc.rout_mem = dma_alloc(64 * 16, 64);
+        msc.cbw = dma_alloc(64, 64); msc.csw = dma_alloc(128, 64);
+        msc.buf = dma_alloc(MSC_BUF, MSC_BUF);
+    }
+    if (!msc.rin_mem || !msc.rout_mem || !msc.cbw || !msc.csw || !msc.buf) { LOG("[USB] stick: out of DMA memory\n"); return 1; }
+    ring_init_at(&msc.rin, msc.rin_mem, 64, 1);
+    ring_init_at(&msc.rout, msc.rout_mem, 64, 1);
+    int din = 2 * ep_in + 1, dout = 2 * ep_out;
+    memset((void *)d->in, 0, 33u * csz);
+    volatile uint32_t *icc = ctx(d->in, 0), *sl = ctx(d->in, 1);
+    volatile uint32_t *ei = ctx(d->in, 1 + din), *eo = ctx(d->in, 1 + dout);
+    uint64_t qi = dma_addr(msc.rin.t) | 1u, qo = dma_addr(msc.rout.t) | 1u;
+    put(&ei[1], (3u << 1) | (6u << 3) | ((uint32_t)(burst_in & 15) << 8) | ((uint32_t)mps_in << 16));    /* CErr 3, bulk IN */
+    put(&ei[2], (uint32_t)qi); put(&ei[3], (uint32_t)(qi >> 32)); put(&ei[4], 3072);
+    put(&eo[1], (3u << 1) | (2u << 3) | ((uint32_t)(burst_out & 15) << 8) | ((uint32_t)mps_out << 16));  /* bulk OUT */
+    put(&eo[2], (uint32_t)qo); put(&eo[3], (uint32_t)(qo >> 32)); put(&eo[4], 3072);
+    int maxdci = din > dout ? din : dout;
+    put(&icc[1], 1u | (1u << din) | (1u << dout));
+    put(&sl[0], ((uint32_t)maxdci << 27) | ((uint32_t)d->speed << 20) | (route & 0xfffff));
+    put(&sl[1], (uint32_t)d->port << 16);
+    if (tt_slot > 0) put(&sl[2], get(&ctx(d->out, 0)[2]));
+    uint64_t ia = dma_addr(d->in);
+    int c3 = command((uint32_t)ia, (uint32_t)(ia >> 32), 0, (TRB_CONFIG_EP << 10) | ((uint32_t)d->slot << 24), 0);
+    LOG("[USB] stick on slot %d: interface %d, bulk in %d / out %d (%d/%d bytes), Configure Endpoint %d\n",
+        d->slot, the_itf, ep_in, ep_out, mps_in, mps_out, c3);
+    if (c3 != 1) return 1;
+    msc.d = *d; msc.slot = d->slot; msc.itf = the_itf;
+    msc.in_ep = ep_in; msc.out_ep = ep_out; msc.in_dci = din; msc.out_dci = dout;
+    msc.gone = 0;
+    struct bm_msc_io io = { 0, msc_out, msc_in, msc_clear, msc_reset, msc_sleep, msc.cbw, msc.csw, 0, 0, 0, 0 };
+    msc.io = io;
+    msc.on = 1;
+    bm_usb.state = BM_USB_PROBING;
+    bm_usb.gen++;
+    uint32_t blocks = 0, bsize = 0;
+    char v[9], pr[17];
+    int r = bm_msc_start(&msc.io, &blocks, &bsize, v, pr);
+    bm_usb_name(v, pr);
+    if (r == 0 && bsize == 512) {
+        bm_usb.blocks = blocks;
+        __atomic_store_n(&bm_usb.state, BM_USB_READY, __ATOMIC_RELEASE);
+        kprintf("[USB] stick \"%s\": %u sectors (%u MB)\n", bm_usb.name, blocks, blocks / 2048u);
+    } else {
+        bm_usb.blocks = 0;
+        __atomic_store_n(&bm_usb.state, r == 0 ? BM_USB_BADSECTOR : BM_USB_FAILED, __ATOMIC_RELEASE);
+        kprintf("[USB] stick \"%s\": not usable (%d, %u-byte sectors)\n", bm_usb.name, r, bsize);
+    }
+    bm_usb.gen++;
+    return 1;
+}
+
+/* the stick went (unplugged): requests fail from now on */
+static void msc_gone(void)
+{
+    if (!msc.on) return;
+    msc.gone = 1; msc.on = 0;
+    bm_usb.blocks = 0;
+    __atomic_store_n(&bm_usb.state, BM_USB_NONE, __ATOMIC_RELEASE);
+    bm_usb.gen++;
+    kprintf("[USB] stick unplugged\n");
+}
+
+/* core 2's sector requests */
+static void msc_service(void)
+{
+    if (__atomic_load_n(&usb_req.seq, __ATOMIC_ACQUIRE) == usb_req.done) return;
+    if (!msc.on && bm_usb.state == BM_USB_READY) return;            /* Pi 500: the stick is on the other controller */
+    int32_t res = 0;
+    uint32_t lba = usb_req.lba, n = usb_req.n;
+    uint8_t *b = usb_req.buf;
+    if (!msc.on || msc.gone || bm_usb.state != BM_USB_READY || usb_req.wr) res = -1;
+    else while (n && !res) {
+        uint32_t k = n > MSC_BUF / 512u ? MSC_BUF / 512u : n;
+        if (bm_msc_read(&msc.io, lba, k, 512, msc.buf)) { res = -2; break; }
+        memcpy(b, msc.buf, k * 512u);
+        b += k * 512u; lba += k; n -= k;
+    }
+    usb_req.res = res;
+    __atomic_store_n(&usb_req.done, usb_req.seq, __ATOMIC_RELEASE);
+}
+
+/* any core but 1: n sectors at lba of the stick. 0 = ok */
+int bm_usb_io(uint32_t lba, uint32_t n, void *buf, int wr)
+{
+    if (bm_usb.state != BM_USB_READY || wr) return -1;
+    if ((uint64_t)lba + n > bm_usb.blocks) return -1;
+    uint32_t z;
+    for (;;) { z = 0; if (__atomic_compare_exchange_n(&usb_lock, &z, 1u, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) break; __asm__ volatile("yield"); }
+    usb_req.lba = lba; usb_req.n = n; usb_req.buf = buf; usb_req.wr = (uint32_t)wr; usb_req.res = -1;
+    uint32_t seq = usb_req.seq + 1;
+    __atomic_store_n(&usb_req.seq, seq, __ATOMIC_RELEASE);
+    uint64_t end = now() + hz() * 15;                                /* a slow stick, a hub being set up */
+    while (__atomic_load_n(&usb_req.done, __ATOMIC_ACQUIRE) != seq && now() < end) __asm__ volatile("yield");
+    int r = __atomic_load_n(&usb_req.done, __ATOMIC_ACQUIRE) == seq ? usb_req.res : -3;
+    __atomic_store_n(&usb_lock, 0u, __ATOMIC_RELEASE);
+    return r;
+}
+
+/* v1.57: a device went - its slot, its endpoints */
+static void dev_remove(int slot)
+{
+    if (slot < 1 || slot > 16 || !devs[slot].used) return;
+    devs[slot].used = 0;
+    if (msc.on && msc.slot == slot) msc_gone();
+    if (ua.found && ua.slot == slot) { ua.found = 0; aga_usb_audio_present = 0; aga_usb_audio_run(0); LOG("[XHCI] USB sound device unplugged\n"); }
+    for (int i = 0; i < neps; ) {
+        if (eps[i].slot == slot) {
+            if (eps[i].kind == 1 && bm_xhci_keyboards) bm_xhci_keyboards--;
+            if (eps[i].kind == 2 && bm_xhci_mice) bm_xhci_mice--;
+            eps[i] = eps[--neps];
+        } else i++;
+    }
+    for (int i = 0; i < MAXHUB; i++) if (hubs[i].used && hubs[i].d.slot == slot) hubs[i].used = 0;
+    int c = command(0, 0, 0, (TRB_DISABLE_SLOT << 10) | ((uint32_t)slot << 24), 0);
+    dcbaa[slot] = 0;
+    LOG("[XHCI] slot %d let go (%d)\n", slot, c);
+}
+/* everything on root port rp, or below hub route prefix pre (depth d: the
+   prefix has d tiers) */
+static void devs_remove_under(int rp, uint32_t pre, int d)
+{
+    uint32_t mask = d >= 5 ? 0xfffffu : (1u << (4 * d)) - 1u;
+    for (int sl = 1; sl <= 16; sl++)
+        if (devs[sl].used && devs[sl].rport == rp && devs[sl].depth >= d && (devs[sl].route & mask) == pre)
+            dev_remove(sl);
+}
+
+/* a device on hub port p: reset it and set it up (at the start, and v1.57
+   whenever one is plugged in later) */
+static void hub_attach(struct hubrec *h, int p)
+{
+    struct dev *d = &h->d;
+    uint8_t *stt = scratch + 512;
+    h->tried |= (uint16_t)(1u << p);                                 /* a device that fails is not tried every 2 s */
+    control(d, 0x23, 3, 4, (uint16_t)p, 0, 0);                       /* PORT_RESET */
+    uint64_t end = now() + hz() / 2;
+    do { mdelay(10); control(d, 0xA3, 0, 0, (uint16_t)p, 4, stt); }
+    while (now() < end && !(stt[2] & 0x10));                         /* C_PORT_RESET */
+    control(d, 0x23, 1, 20, (uint16_t)p, 0, 0);                      /* clear C_PORT_RESET */
+    control(d, 0x23, 1, 16, (uint16_t)p, 0, 0);                      /* clear C_PORT_CONNECTION */
+    mdelay(20);
+    control(d, 0xA3, 0, 0, (uint16_t)p, 4, stt);
+    uint32_t st = (uint32_t)(stt[0] | stt[1] << 8);
+    LOG("[XHCI] hub slot %d port %d: status %04x\n", d->slot, p, st);
+    if (!(st & 2u)) return;
+    h->conn |= (uint16_t)(1u << p);
+    int sp = (st & (1u << 9)) ? 2 : (st & (1u << 10)) ? 3 : 1;       /* low, high, full */
+    int tts = d->speed == 3 && sp != 3 ? d->slot : 0, ttp = tts ? p : 0;
+    uint32_t r2 = h->route | ((uint32_t)p << (4 * h->depth));
+    setup_device(d->port, r2, sp, tts ? tts : -1, ttp, h->depth + 1);
+}
+
+static void setup_hub(struct dev *dd, uint32_t route, int depth)
+{
+    struct hubrec *h = hub_new();
+    if (!h) { LOG("[XHCI] too many hubs\n"); return; }
+    h->d = *dd; h->route = route; h->depth = depth;
+    struct dev *d = &h->d;                                           /* v1.57: kept, polled for plugging */
     int c = control(d, 0xA0, 6, 0x2900, 0, 9, scratch);              /* the hub descriptor */
     int nports = scratch[2];
     LOG("[XHCI] hub on slot %d: %d port(s) (%d)\n", d->slot, nports, c);
-    if (c != 1 && c != 13) return;
+    if (c != 1 && c != 13) { h->used = 0; return; }
     if (nports > 15) nports = 15;
+    h->nports = nports;
     /* the slot is a hub now: its slot context through Configure Endpoint
        (Evaluate Context does not take the Hub fields) */
     memset((void *)d->in, 0, 33u * csz);
@@ -622,21 +927,7 @@ static void setup_hub(struct dev *d, uint32_t route, int depth)
         control(d, 0xA3, 0, 0, (uint16_t)p, 4, stt);
         uint32_t st = (uint32_t)(stt[0] | stt[1] << 8);
         if (!(st & 1u)) continue;
-        control(d, 0x23, 3, 4, (uint16_t)p, 0, 0);                   /* PORT_RESET */
-        uint64_t end = now() + hz() / 2;
-        do { mdelay(10); control(d, 0xA3, 0, 0, (uint16_t)p, 4, stt); }
-        while (now() < end && !(stt[2] & 0x10));                     /* C_PORT_RESET */
-        control(d, 0x23, 1, 20, (uint16_t)p, 0, 0);                  /* clear C_PORT_RESET */
-        control(d, 0x23, 1, 16, (uint16_t)p, 0, 0);                  /* clear C_PORT_CONNECTION */
-        mdelay(20);
-        control(d, 0xA3, 0, 0, (uint16_t)p, 4, stt);
-        st = (uint32_t)(stt[0] | stt[1] << 8);
-        LOG("[XHCI] hub slot %d port %d: status %04x\n", d->slot, p, st);
-        if (!(st & 2u)) continue;
-        int sp = (st & (1u << 9)) ? 2 : (st & (1u << 10)) ? 3 : 1;   /* low, high, full */
-        int tts = d->speed == 3 && sp != 3 ? d->slot : 0, ttp = tts ? p : 0;
-        uint32_t r2 = route | ((uint32_t)p << (4 * depth));
-        setup_device(d->port, r2, sp, tts ? tts : -1, ttp, depth + 1);
+        hub_attach(h, p);
     }
 }
 
@@ -651,10 +942,20 @@ static void setup_device(int rport, uint32_t route, int speed, int tt_slot, int 
     if (c != 1) { LOG("[XHCI] port %d: Enable Slot failed (%d)\n", rport, c); return; }
     d.slot = (int)(d3 >> 24);
     if (tt_slot < 0) tt_slot = tt_port = 0;  /* behind a full-speed hub: no TT to name */
-    d.out = dma_alloc(32u * csz, 64);
-    d.in = dma_alloc(33u * csz, 64);
-    if (!d.out || !d.in) { LOG("[XHCI] out of DMA memory\n"); return; }
-    ring_init(&d.ep0, 32, 1);
+    if (d.slot < 1 || d.slot > 16) { LOG("[XHCI] slot %d?\n", d.slot); return; }
+    /* v1.57: a slot used before (a device unplugged) gets its memory back */
+    if (!slot_out[d.slot]) {
+        slot_out[d.slot] = dma_alloc(32u * csz, 64);
+        slot_in[d.slot] = dma_alloc(33u * csz, 64);
+        slot_ep0[d.slot] = dma_alloc(32u * 16u, 64);
+    }
+    d.out = slot_out[d.slot];
+    d.in = slot_in[d.slot];
+    if (!d.out || !d.in || !slot_ep0[d.slot]) { LOG("[XHCI] out of DMA memory\n"); return; }
+    memset((void *)d.out, 0, 32u * csz);
+    memset((void *)d.in, 0, 33u * csz);
+    ring_init_at(&d.ep0, slot_ep0[d.slot], 32, 1);
+    dev_add(d.slot, rport, route, depth);
     dcbaa[d.slot] = __builtin_bswap64(dma_addr(d.out));
     uint32_t mps = d.speed == 4 ? 512 : d.speed == 3 ? 64 : 8;
     volatile uint32_t *icc = ctx(d.in, 0), *slot = ctx(d.in, 1), *ep0 = ctx(d.in, 2);
@@ -701,6 +1002,7 @@ static void setup_device(int rport, uint32_t route, int speed, int tt_slot, int 
         return;
     }
     if (ua_probe(&d, scratch, total, cfgval, route, tt_slot)) return;   /* v1.22: a USB sound device */
+    if (msc_probe(&d, scratch, total, cfgval, route, tt_slot)) return;  /* v1.57: a USB stick */
     /* HID boot interfaces and their interrupt IN endpoints */
     struct { int itf, kind, ep, mps, ival, rlen; } want[4];
     int nw = 0, itf = -1, kind = 0, rlen = 0;
@@ -797,7 +1099,6 @@ int bm_xhci_take_reboot(void) { return frf_native_keyboard_take_reboot(&native_k
 
 extern void aga_virtual_mouse_update(int dx, int dy, unsigned buttons);
 extern int frf_vcia_wheel_pair(uint8_t code);
-volatile uint8_t bm_xhci_keyboards, bm_xhci_mice;
 static void hid_report(struct hidep *e, const uint8_t *d, uint32_t n)
 {
     if (e->kind == 1 && n >= 8) {
@@ -889,12 +1190,51 @@ static void scan_ports(void)
     for (uint32_t p = 1; p <= ports; p++) {
         uintptr_t ps = op + 0x400 + 0x10u * (p - 1);
         uint32_t v = rd(ps);
+        /* v1.57: unplugged - or unplugged and plugged in again between two
+           looks (the connect change bit, cleared when it was set up) */
+        if ((ports_done & (1u << p)) && (!(v & 1u) || (v & (1u << 17)))) {
+            ports_done &= ~(1u << p);
+            wr(ps, (v & 0x0e00c3e0u & ~(1u << 1)) | (0x7fu << 17));   /* clear the change bits */
+            LOG("[XHCI] port %u: disconnected\n", p);
+            devs_remove_under((int)p, 0, 0);
+            v = rd(ps);
+            if (!(v & 1u)) continue;
+        }
         if (!(v & 1u) || (ports_done & (1u << p))) continue;
         ports_done |= 1u << p;
+        wr(ps, (v & 0x0e00c3e0u & ~(1u << 1)) | (1u << 17));          /* v1.57: clear the connect change */
         LOG("[XHCI] port %u: connected, PORTSC %08x\n", p, v);
         if (!(v & 2u)) { port_reset((int)p); v = rd(ps); }
         if (!(v & 2u)) { LOG("[XHCI] port %u: not enabled after reset (%08x)\n", p, v); continue; }
         setup_device((int)p, 0, (int)((v >> 10) & 0xf), 0, 0, 0);
+    }
+}
+
+/* v1.57: the hubs' ports, every two seconds: a device plugged in or out
+   behind a hub (on the Pi 4 every USB 2 device: its USB 2 ports hang off
+   a hub on the board) */
+static void scan_hubs(void)
+{
+    for (int i = 0; i < MAXHUB; i++) {
+        struct hubrec *h = &hubs[i];
+        if (!h->used) continue;
+        for (int p = 1; p <= h->nports && h->used; p++) {
+            uint8_t *stt = scratch + 512;
+            int c = control(&h->d, 0xA3, 0, 0, (uint16_t)p, 4, stt);
+            if (c != 1 && c != 13) break;                            /* the hub itself is going */
+            uint32_t st = (uint32_t)(stt[0] | stt[1] << 8), ch = (uint32_t)(stt[2] | stt[3] << 8);
+            int was = (h->conn >> p) & 1, is = (int)(st & 1u);
+            if (ch & 1u) control(&h->d, 0x23, 1, 16, (uint16_t)p, 0, 0);   /* clear C_PORT_CONNECTION */
+            if (was && (!is || (ch & 1u))) {                         /* gone (or gone and back) */
+                h->conn &= (uint16_t)~(1u << p);
+                h->tried &= (uint16_t)~(1u << p);
+                LOG("[XHCI] hub slot %d port %d: disconnected\n", h->d.slot, p);
+                devs_remove_under(h->d.port, h->route | ((uint32_t)p << (4 * h->depth)), h->depth + 1);
+                was = 0;
+            }
+            if (!is) h->tried &= (uint16_t)~(1u << p);
+            if (is && !was && h->used && (!((h->tried >> p) & 1u) || (ch & 1u))) { LOG("[XHCI] hub slot %d port %d: connected\n", h->d.slot, p); hub_attach(h, p); }
+        }
     }
 }
 
@@ -941,10 +1281,12 @@ void bm_xhci_main(void)
         volatile uint32_t *e = evt_next();
         if (e) { evt_other(e); evt_done(); continue; }
         ua_service();                                                /* v1.22: the USB sound device */
+        msc_service();                                               /* v1.57: the stick's sectors for core 2 */
         if (bm_xhci_take_reboot()) bm_pi_reboot();
-        if (now() > rescan) {                                        /* a device plugged in later */
+        if (now() > rescan) {                                        /* a device plugged in or out */
             rescan = now() + hz() * 2;
             scan_ports();
+            scan_hubs();
         }
         udelay(200);
     }
