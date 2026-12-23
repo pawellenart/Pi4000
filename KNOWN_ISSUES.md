@@ -54,8 +54,12 @@
   that addresses the registers directly could still get to the card.
 - **Raspberry Pi 4 / Pi 400:** USB (keyboard, mouse) has worked reliably since
   v1.04 through Pi4000's own driver for the VL805 (xHCI over PCIe) – tested on
-  the Pi 400: hubs only USB 2, gamepads and USB sticks not yet, devices plugged
-  in later behind a hub are only found after a restart.
+  the Pi 400: hubs only USB 2, gamepads not yet. Since v1.57 devices can be
+  plugged in and out at any time, also behind a hub.
+- **USB sticks (since v1.57):** Pi 4, 400 and 500 only, FAT32 or exFAT, one
+  stick at a time, read-only for now; FAT16 sticks (up to 2 GB), sticks with an
+  Amiga file system and sector sizes other than 512 bytes are not supported.
+  Not yet tested on real hardware with many different sticks.
 - **Floppies:** what the Amiga writes goes into the `.adf` file once the drive
   motor is off (a few seconds after saving), when changing disks with F12 and
   before a restart. Pulling the power right after saving loses the last

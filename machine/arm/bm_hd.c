@@ -11,6 +11,8 @@
 #include "bm_hd.h"
 #include "bm_fat.h"
 #include "bm_sd.h"
+#include "bm_usb.h"
+#include "bm_fat_usb.h"
 #include <stddef.h>
 #include <string.h>
 #include <support.h>
@@ -32,7 +34,9 @@ struct unit {
     struct bmhd_unit info;
 };
 
-static struct unit units[BMHD_UNITS];
+static struct unit units[BMHD_UNITS + 1];   /* + v1.57 the USB stick (USBI) */
+#define USBI ((int)BMHD_UNITS)
+static void usbd_publish(volatile struct bmhd_shared *s);
 static int nunits;
 static int hd_lines;                 /* drive lines found in the .uae */
 static int hd_err, hd_err_unit = -1; /* why the last one could not be used */
@@ -311,6 +315,7 @@ uint32_t bm_hd_map(uint32_t map_base, uint32_t off)
     for (int i = 0; i < nunits; i++)
         memcpy((void *)&s->unit_info[i], &units[i].info, sizeof units[i].info);
     s->state = BMHD_IDLE;
+    usbd_publish(s);                     /* v1.57: USB0: (kept over an Amiga reset) */
     bm_cd_attach(&s->cd);                /* v1.42 */
     {   extern volatile int bm_cd_auto;    /* v1.47: the driver mounts CD0 itself */
         s->reserved[0] = bm_cd_auto ? BMHD_OPT_CD0 : 0u; }
@@ -336,6 +341,118 @@ uint32_t bm_hd_map(uint32_t map_base, uint32_t off)
     kprintf("[BM-HD] page at 68k %08x, %d unit(s)\n", map_base + off, nunits);
     return map_base + off;
 }
+
+/* ---- v1.57: the USB stick, USB0: ------------------------------------------
+   Served like a folder drive (unit USBI here) whose root is the stick's
+   file system; its paths begin with "U:" so that the root has a name of its
+   own (an object with an empty path counts as deleted). The FAT calls go to
+   the stick's own FAT (bm_fat_usb.c), the sectors to the stick. Mounting and
+   ejecting happen here on core 2, between requests; the menu only asks. */
+#define USB_ROOT "U:"
+__attribute__((weak)) volatile struct bm_usb_stick bm_usb;
+__attribute__((weak)) int bm_usb_io(uint32_t lba, uint32_t n, void *buf, int wr) { (void)lba; (void)n; (void)buf; (void)wr; return -1; }
+__attribute__((weak)) volatile int bm_usb_host = 0;                /* bm_xhci.c: 1 */
+volatile int bm_usb_auto;                    /* bm-amiga.ini usbauto=on */
+static volatile int usbd_req;                /* the menu: 1 mount, 2 eject */
+static int usbd_mounted, usbd_nofs;
+static uint32_t usbd_mgen = 1, usbd_seen_gen, usbd_mb_v;
+static char usbd_vol[32];
+
+static int is_usb(int un) { return un == USBI; }
+static const char *upath(const char *p) { return p[0] == 'U' && p[1] == ':' ? p + 2 : p; }
+static int x_find(int un, const char *p, bm_file_t *f) { return is_usb(un) ? ufat_find(upath(p), f) : bm_fat_find(p, f); }
+static int x_list_dir(int un, const bm_file_t *d, int (*cb)(const bm_file_t *, void *), void *c)
+{ return is_usb(un) ? ufat_list_dir(d, cb, c) : bm_fat_list_dir(d, cb, c); }
+static int x_runs(int un, const bm_file_t *f, uint32_t *st, uint32_t *ct, int max)
+{ return is_usb(un) ? ufat_runs(f, st, ct, max) : bm_fat_runs(f, st, ct, max); }
+static int x_rd(int un, uint32_t lba, uint32_t n, void *b) { return is_usb(un) ? ufat_dev_read(lba, n, b) : bm_sd_read(lba, n, b); }
+static int x_space(int un, uint64_t *t, uint64_t *f) { return is_usb(un) ? ufat_space(t, f) : bm_fat_space(t, f); }
+
+static void usbd_forget(void);
+static void usbd_publish(volatile struct bmhd_shared *s)
+{
+    struct unit *u = &units[USBI];
+    memset(u, 0, sizeof *u);
+    memcpy(u->file, USB_ROOT, sizeof USB_ROOT);
+    u->folder = 1; u->readonly = 1;
+    u->info.present = usbd_mounted; u->info.readonly = 1; u->info.bootpri = -128;
+    u->info.flags = BMHD_UF_FOLDER;
+    memcpy(u->info.dosname, "USB0", 5);
+    scopy(u->info.volname, usbd_vol[0] ? usbd_vol : "USB", (int)strlen(usbd_vol[0] ? usbd_vol : "USB"), sizeof u->info.volname);
+    if (!s) return;
+    memcpy((void *)&s->usb.ui, &u->info, sizeof u->info);
+    s->usb.mgen = usbd_mgen;
+    __asm__ volatile("dmb ish" ::: "memory");
+    s->usb.mounted = (uint32_t)usbd_mounted;
+    s->usb.present = bm_usb_host ? 1u : 0u;
+}
+/* the stick's label as an AmigaDOS volume name: no ':' or '/', not empty */
+static void usbd_name(const char *lab)
+{
+    int k = 0;
+    for (int i = 0; lab[i] && k < 15; i++) {
+        char c = lab[i];
+        usbd_vol[k++] = (c == ':' || c == '/' || (unsigned char)c < 0x20) ? '_' : c;
+    }
+    usbd_vol[k] = 0;
+    if (!k) memcpy(usbd_vol, "USB", 4);
+}
+static void usbd_unmount(const char *why)
+{
+    if (!usbd_mounted) return;
+    usbd_mounted = 0;
+    usbd_mgen++;
+    usbd_forget();
+    usbd_publish(page);
+    kprintf("[USB] USB0: %s\n", why);
+}
+static void usbd_mount(void)
+{
+    if (usbd_mounted || bm_usb.state != BM_USB_READY) return;
+    ufat_invalidate();
+    int r = ufat_mount(0);
+    if (r) { usbd_nofs = 1; kprintf("[USB] USB0: no FAT32 / exFAT on the stick (%d)\n", r); return; }
+    char lab[40];
+    ufat_label(lab, sizeof lab);
+    usbd_name(lab);
+    usbd_nofs = 0;
+    usbd_forget();
+    usbd_mgen++;
+    usbd_mounted = 1;
+    usbd_mb_v = bm_usb.blocks / 2048u;
+    usbd_publish(page);
+    kprintf("[USB] USB0: \"%s\" mounted (%s, read-only)\n", usbd_vol, ufat_is_exfat() ? "exFAT" : "FAT32");
+}
+/* core 2, between requests */
+static void usbd_poll(void)
+{
+    uint32_t g = __atomic_load_n(&bm_usb.gen, __ATOMIC_ACQUIRE);
+    int ready = bm_usb.state == BM_USB_READY;
+    if (g != usbd_seen_gen) {
+        usbd_seen_gen = g;
+        if (usbd_mounted) usbd_unmount(ready ? "the stick changed - ejected" : "the stick was pulled - ejected");
+        usbd_nofs = 0;
+        if (ready) usbd_mb_v = bm_usb.blocks / 2048u;
+        if (ready && bm_usb_auto) usbd_mount();
+    }
+    int rq = usbd_req;
+    if (rq) {
+        usbd_req = 0;
+        if (rq == 1) usbd_mount();
+        else usbd_unmount("ejected - the stick can be pulled");
+    }
+}
+/* the menu */
+int bm_usbd_state(void)
+{
+    if (bm_usb.state != BM_USB_READY) return BM_USBD_NONE;
+    if (usbd_mounted) return BM_USBD_MOUNTED;
+    return usbd_nofs ? BM_USBD_NOFS : BM_USBD_IN;
+}
+const char *bm_usbd_label(void) { return usbd_mounted ? usbd_vol : (const char *)bm_usb.name; }
+uint32_t bm_usbd_mb(void) { return bm_usb.state == BM_USB_READY ? bm_usb.blocks / 2048u : 0; }
+void bm_usbd_mount(void) { usbd_req = 1; }
+void bm_usbd_eject(void) { usbd_req = 2; }
 
 /* image sectors lba .. lba+n-1 to/from the card, run by run */
 static int xfer(struct unit *u, uint32_t lba, uint32_t n, uint8_t *buf, int wr)
@@ -507,7 +624,7 @@ static int32_t fs_lookup(int un, uint32_t parent, const char *name, volatile str
         return (int32_t)k;
     }
     bm_file_t f;
-    if (bm_fat_find(path, &f)) return -205;
+    if (x_find(un, path, &f)) return -205;
     uint32_t size = f.is_dir ? 0 : f.size > 0xffffffffull ? 0xffffffffu : (uint32_t)f.size;
     uint32_t k = obj_get(un, path, f.is_dir, size);
     if (!k) return -103;
@@ -541,8 +658,8 @@ static int32_t fs_next(int un, uint32_t key, uint32_t index, volatile struct bmh
     if (dcache_key != key || index == 0) {
         bm_file_t d;
         dcache_key = 0; dcache_n = 0;
-        if (bm_fat_find(o->path, &d) || !d.is_dir) return -3;
-        if (bm_fat_list_dir(&d, dc_cb, NULL) < 0) return -4;
+        if (x_find(un, o->path, &d) || !d.is_dir) return -3;
+        if (x_list_dir(un, &d, dc_cb, NULL) < 0) return -4;
         dcache_key = key;
     }
     if ((int)index >= dcache_n) return -10;     /* no more entries */
@@ -556,16 +673,16 @@ static int32_t fs_next(int un, uint32_t key, uint32_t index, volatile struct bmh
 struct runs { uint32_t key; int n; uint32_t start[RUN_MAX], count[RUN_MAX]; };
 static struct runs *rcache;
 static int rc_next;
-static struct runs *runs_for(struct obj *o, uint32_t key)
+static struct runs *runs_for(int un, struct obj *o, uint32_t key)
 {
     if (!rcache) { rcache = tlsf_malloc(tlsf, RC_N * sizeof *rcache); if (!rcache) return NULL; memset(rcache, 0, RC_N * sizeof *rcache); }
     for (int i = 0; i < RC_N; i++) if (rcache[i].key == key) return &rcache[i];
     bm_file_t f;
-    if (bm_fat_find(o->path, &f) || f.is_dir) return NULL;
+    if (x_find(un, o->path, &f) || f.is_dir) return NULL;
     struct runs *r = &rcache[rc_next];
     rc_next = (rc_next + 1) % RC_N;
     r->key = 0;
-    r->n = f.size ? bm_fat_runs(&f, r->start, r->count, RUN_MAX) : 0;
+    r->n = f.size ? x_runs(un, &f, r->start, r->count, RUN_MAX) : 0;
     if (r->n < 0) return NULL;
     o->size = f.size > 0xffffffffull ? 0xffffffffu : (uint32_t)f.size;
     r->key = key;
@@ -575,7 +692,7 @@ static int32_t fs_read(int un, uint32_t key, uint32_t off, uint32_t len, volatil
 {
     struct obj *o = obj_at(key, un);
     if (!o || o->isdir) return -1;
-    struct runs *r = runs_for(o, key);
+    struct runs *r = runs_for(un, o, key);
     if (!r) return -2;
     if (off >= o->size) return 0;
     if (len > o->size - off) len = o->size - off;
@@ -586,7 +703,7 @@ static int32_t fs_read(int un, uint32_t key, uint32_t off, uint32_t len, volatil
         if (s0 + got < base + c) {
             uint32_t in = s0 + got - base, k = c - in;
             if (k > n - got) k = n - got;
-            if (bm_sd_read(r->start[i] + in, k, stage + got * 512u)) return -3;
+            if (x_rd(un, r->start[i] + in, k, stage + got * 512u)) return -3;
             got += k;
         }
         base += c;
@@ -608,6 +725,16 @@ static int32_t fs_parent(int un, uint32_t key)
     while (q > p && *q != '/') q--;
     *q = 0;
     return (int32_t)obj_get(un, p, 1, 0);
+}
+
+/* v1.57: everything known of the stick's files: after a mount or an eject
+   no key of before means anything any more */
+static void usbd_forget(void)
+{
+    for (uint32_t k = 1; objs && k <= nobj; k++)
+        if (objs[k - 1].unit == USBI) objs[k - 1].path[0] = 0;   /* (the hash chains skip them: unit and path no longer match) */
+    if (rcache) memset(rcache, 0, RC_N * sizeof *rcache);
+    dcache_key = 0; dcache_n = 0;
 }
 
 /* ---- folder drives: writing ----------------------------------------------- */
@@ -829,6 +956,7 @@ void bm_hd_service(void)
     if (!s) return;
     cpu_service(s);
     net_service(s);
+    usbd_poll();                                 /* v1.57: USB0: mount, eject, a stick pulled */
     {   uint32_t o = bm_cd_auto ? BMHD_OPT_CD0 : 0u;   /* v1.47: a menu change, for the next Amiga start */
         if (s->reserved[0] != o) s->reserved[0] = o; }
     if (s->state != BMHD_REQ) { bm_cd_poll(); return; }   /* v1.42: a disc change, between requests */
@@ -838,7 +966,18 @@ void bm_hd_service(void)
     uint32_t seq = s->seq, cmd = s->cmd, un = s->unit, lba = s->lba, n = s->count;
     int32_t res;
     volatile struct bmhd_fsinfo *fi = (volatile struct bmhd_fsinfo *)s->data;
-    if (un < (uint32_t)nunits && units[un].folder) {
+    if ((un & 0xffu) == BMHD_USB_UNIT) {          /* v1.57: USB0:, for the mount it names */
+        if (!usbd_mounted || (un >> 8) != (usbd_mgen & 0xffffffu)) {
+            s->result = (uint32_t)-226;          /* ERROR_NO_DISK */
+            s->completed = seq;
+            __asm__ volatile("dmb ish" ::: "memory");
+            s->state = BMHD_DONE;
+            __asm__ volatile("dsb ish; sev" ::: "memory");
+            return;
+        }
+        un = (uint32_t)USBI;
+    }
+    if ((un < (uint32_t)nunits || un == (uint32_t)USBI) && units[un].folder) {
         char lnm[48];                            /* the name, for the log */
         {
             int i = 0;
@@ -870,7 +1009,7 @@ void bm_hd_service(void)
         case BMHD_FS_PARENT: res = fs_parent((int)un, lba); break;
         case BMHD_FS_INFO: {                     /* the card's data partition, in 512-byte blocks */
             uint64_t tot = 0, fr = 0;
-            if (bm_fat_space(&tot, &fr)) { res = -1; break; }
+            if (x_space((int)un, &tot, &fr)) { res = -1; break; }
             uint32_t *o = (uint32_t *)(void *)s->data;
             tot /= 512u; fr /= 512u;
             o[0] = tot > 0x7fffffffu ? 0x7fffffffu : (uint32_t)tot;

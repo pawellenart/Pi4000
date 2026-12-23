@@ -449,7 +449,21 @@ struct FS {
     struct DosListV *vol, *newvol; ULONG rootkey, rootdays, rootmins, ntrace;
     struct FileLock *locks;          /* every lock we gave out (chained by fl_Link) */
     struct bmhd_fsinfo fi;
+    /* v1.57, USB0: a medium that comes and goes */
+    int usb, have, announced, tried;
+    ULONG mgen, tried_gen;
+    struct DosListV *stale;          /* the last stick's volume, while locks on it remain */
+    UBYTE *tmem;                     /* timer: port (64) + request (40) */
+    LONG tsig; int tok, tarmed;
 };
+#define ID_NO_DISK_PRESENT (-1)
+#define ERR_NO_DISK 226
+#define LVO_RemDosEntry  (-672)
+#define LVO_FreeDosEntry (-702)
+static volatile struct bmhd_unit *fs_ui(struct FS *fs)
+{
+    return fs->usb ? &fs->d->mb->usb.ui : &fs->d->mb->unit_info[fs->unit];
+}
 
 /* one request on the page with the fsinfo / data coming back;
    in: inlen bytes to put on the page first (writes, two names) */
@@ -469,7 +483,8 @@ static LONG fs_call_in(struct FS *fs, ULONG cmd, ULONG lba, ULONG count, ULONG a
         m->data[i] = 0;
     }
     if (in && inlen) CopyMem((APTR)in, (void *)m->data, inlen);
-    m->cmd = cmd; m->unit = fs->unit; m->lba = lba; m->count = count; m->arg = arg;
+    m->cmd = cmd; m->lba = lba; m->count = count; m->arg = arg;
+    m->unit = fs->usb ? (BMHD_USB_UNIT | (fs->mgen << 8)) : fs->unit;   /* v1.57: USB0: names its mount */
     m->seq = ++d->seq;
     m->state = BMHD_REQ;
     for (;;) {
@@ -555,10 +570,16 @@ static void fill_fib(struct FS *fs, UBYTE *fib, ULONG diskkey)
 static void info_fill(struct FS *fs, struct InfoData *id)
 {
     ULONG sp[2] = { 0, 0 };
-    LONG r = fs_call_in(fs, BMHD_FS_INFO, 0, 0, 0, 0, 0, 0, sp, sizeof sp);
     memset(id, 0, sizeof *id);
     id->id_UnitNumber = (LONG)fs->unit;
-    id->id_DiskState = fs->d->mb->unit_info[fs->unit].readonly ? 80 : 82;   /* ID_WRITE_PROTECTED / ID_VALIDATED */
+    if (fs->usb && !fs->have) {                  /* v1.57: USB0: without a stick */
+        id->id_DiskState = 80;
+        id->id_BytesPerBlock = 512;
+        id->id_DiskType = ID_NO_DISK_PRESENT;
+        return;
+    }
+    LONG r = fs_call_in(fs, BMHD_FS_INFO, 0, 0, 0, 0, 0, 0, sp, sizeof sp);
+    id->id_DiskState = fs_ui(fs)->readonly ? 80 : 82;   /* ID_WRITE_PROTECTED / ID_VALIDATED */
     id->id_NumBlocks = 8000000;                  /* the card's numbers, or about 4 GB half free */
     id->id_NumBlocksUsed = 4000000;
     if (r >= 0 && sp[0]) { id->id_NumBlocks = (LONG)sp[0]; id->id_NumBlocksUsed = (LONG)(sp[0] - sp[1]); }
@@ -606,10 +627,10 @@ static void fs_dos(struct FS *fs)
         dbg("[BMHD] Ordner-Treiber: dos.library da\n");
     }
     if (fs->vol) return;
-    struct BMHDDev *d = fs->d;
+    if (fs->usb && !fs->have) return;           /* v1.57: USB0: no stick mounted */
     if (!fs->newvol) {
         dbg("[BMHD] Ordner-Treiber: Datentraeger anlegen\n");
-        fs->newvol = (struct DosListV *)DOS3(fs->dos, LVO_MakeDosEntry, d->mb->unit_info[fs->unit].volname, 2, 0);
+        fs->newvol = (struct DosListV *)DOS3(fs->dos, LVO_MakeDosEntry, fs_ui(fs)->volname, 2, 0);
         dbg("[BMHD] Ordner-Treiber: MakeDosEntry "); dbg_hex((ULONG)fs->newvol); dbg("\n");
         if (!fs->newvol) return;
         fs->newvol->dol_Task = fs->port;
@@ -628,6 +649,132 @@ static void fs_dos(struct FS *fs)
     dbg("[BMHD] Ordner-Treiber "); dbg_char((char)('0' + fs->unit)); dbg(": Datentraeger angemeldet\n");
 }
 
+/* ---- v1.57: USB0:, the USB stick ------------------------------------------
+   The drive is always there; the stick's volume comes when the kernel says
+   it is mounted (F11 menu, or by itself when plugged in) and goes when it
+   is ejected or pulled. A volume with locks still on it stays in DOS's list
+   without a handler (as a floppy's does) until the last lock goes. The
+   Workbench hears of both through input events, as from trackdisk. */
+static void usb_input(UBYTE cls)
+{
+    LONG sig = AllocSignal(-1);
+    if (sig < 0) return;
+    UBYTE *m = AllocMem(64 + 64 + 32, MEMF_PUBLIC | MEMF_CLEAR);
+    if (m) {
+        UBYTE *port = m, *io = m + 64, *ie = m + 128;
+        port[8] = 4;                                          /* NT_MSGPORT */
+        port[15] = (UBYTE)sig;                                /* mp_SigBit, mp_Flags PA_SIGNAL */
+        *(APTR *)(port + 16) = FindTask(0);
+        *(APTR *)(port + 20) = port + 24;                     /* an empty mp_MsgList */
+        *(APTR *)(port + 28) = port + 20;
+        port[32] = 5;
+        io[8] = 5;                                            /* NT_MESSAGE */
+        *(APTR *)(io + 14) = port;                            /* mn_ReplyPort */
+        *(UWORD *)(io + 18) = 48;
+        if (OpenDevice("input.device", 0, io, 0) == 0) {
+            ie[4] = cls;                                      /* ie_Class */
+            *(UWORD *)(io + 28) = 11;                         /* IND_WRITEEVENT */
+            *(ULONG *)(io + 36) = 22;                         /* sizeof(struct InputEvent) */
+            *(APTR *)(io + 40) = ie;
+            DoIO(io);
+            CloseDevice(io);
+        }
+        FreeMem(m, 64 + 64 + 32);
+    }
+    FreeSignal(sig);
+}
+static int locks_on(struct FS *fs, struct DosListV *v)
+{
+    for (struct FileLock *l = fs->locks; l; l = BADDR(l->fl_Link))
+        if (BADDR(l->fl_Volume) == v) return 1;
+    return 0;
+}
+/* out of DOS's list and freed; 0 = not now (the list is busy) */
+static int vol_free(struct FS *fs, struct DosListV *v, int listed)
+{
+    if (listed) {
+        if (!DOS3(fs->dos, LVO_AttemptLockDosList, 8 | 2, 0, 0)) return 0;
+        DOS3(fs->dos, LVO_RemDosEntry, v, 0, 0);
+        DOS3(fs->dos, LVO_UnLockDosList, 8 | 2, 0, 0);
+    }
+    DOS3(fs->dos, LVO_FreeDosEntry, v, 0, 0);
+    return 1;
+}
+static void usb_gone(struct FS *fs)
+{
+    struct DosListV *v = fs->vol ? fs->vol : fs->newvol;
+    int listed = fs->vol != 0;
+    fs->have = 0; fs->vol = fs->newvol = 0;
+    if (v) {
+        v->dol_Task = 0;                                      /* no handler: "please insert" */
+        if (!locks_on(fs, v) && vol_free(fs, v, listed)) v = 0;
+        if (v && listed) {
+            if (fs->stale && !locks_on(fs, fs->stale) && vol_free(fs, fs->stale, 1)) fs->stale = 0;
+            if (!fs->stale) fs->stale = v;                    /* (a third one would only stay listed) */
+        }
+    }
+    if (fs->announced) { fs->announced = 0; usb_input(0x0F); }   /* IECLASS_DISKREMOVED */
+    dbg("[BMHD] USB0: Stick weg\n");
+}
+static void usb_poll(struct FS *fs)
+{
+    volatile struct bmhd_usb *u = &fs->d->mb->usb;
+    ULONG mnt = u->mounted, g = u->mgen;
+    if (fs->have && (!mnt || g != fs->mgen)) usb_gone(fs);
+    if (!fs->have && mnt && fs->dos && !(fs->tried && fs->tried_gen == g)) {
+        fs->mgen = g;
+        fs->tried = 1; fs->tried_gen = g;
+        LONG rk = fs_call(fs, BMHD_FS_LOOKUP, 0, 0, 0, "", &fs->fi, sizeof fs->fi);
+        if (rk > 0) {
+            fs->rootkey = (ULONG)rk;
+            fs->rootdays = fs->fi.days; fs->rootmins = fs->fi.mins;
+            fs->have = 1;
+            dbg("[BMHD] USB0: Stick da\n");
+        }
+    }
+    if (fs->have) fs_dos(fs);
+    if (fs->vol && !fs->announced) { fs->announced = 1; usb_input(0x10); }   /* IECLASS_DISKINSERTED */
+    if (fs->stale && !locks_on(fs, fs->stale) && vol_free(fs, fs->stale, 1)) fs->stale = 0;
+}
+/* wait for a packet, at most half a second */
+static void usb_wait(struct FS *fs)
+{
+    struct List *ml = (struct List *)((UBYTE *)fs->port + 20);     /* mp_MsgList */
+    if (!fs->dos) fs_dos(fs);
+    usb_poll(fs);
+    if (ml->lh_Head->ln_Succ) return;
+    if (!fs->tok) { WaitPort(fs->port); return; }
+    UBYTE *treq = fs->tmem + 64;
+    if (!fs->tarmed) {
+        *(UWORD *)(treq + 28) = 9;                            /* TR_ADDREQUEST */
+        *(ULONG *)(treq + 32) = 0;
+        *(ULONG *)(treq + 36) = 500000;
+        SendIO(treq);
+        fs->tarmed = 1;
+    }
+    ULONG psig = 1u << ((UBYTE *)fs->port)[15];
+    Wait(psig | (1u << fs->tsig));
+    if (CheckIO(treq)) { WaitIO(treq); fs->tarmed = 0; }
+}
+static void usb_timer(struct FS *fs)
+{
+    fs->tsig = AllocSignal(-1);
+    fs->tmem = AllocMem(64 + 40, MEMF_PUBLIC | MEMF_CLEAR);
+    if (fs->tsig < 0 || !fs->tmem) return;
+    UBYTE *port = fs->tmem, *io = fs->tmem + 64;
+    port[8] = 4; port[15] = (UBYTE)fs->tsig;
+    *(APTR *)(port + 16) = FindTask(0);
+    *(APTR *)(port + 20) = port + 24; *(APTR *)(port + 28) = port + 20; port[32] = 5;
+    io[8] = 5; *(APTR *)(io + 14) = port; *(UWORD *)(io + 18) = 40;
+    fs->tok = OpenDevice("timer.device", 1, io, 0) == 0;      /* UNIT_VBLANK */
+}
+/* packets that make sense without a stick */
+static int usb_nodisk_ok(LONG t)
+{
+    return t == 15 || t == 1007 || t == 25 || t == 26 || t == 1027 || t == 7 || t == 5 ||
+           t == 27 || t == 31 || t == 4097 || t == 4098 || t == 82 || t == 1008;
+}
+
 void fs_main(struct BMHDDev *d, ULONG unit)
 {
     struct FS fsv, *fs = &fsv;
@@ -643,6 +790,14 @@ void fs_main(struct BMHDDev *d, ULONG unit)
     pk = (struct DosPacket *)msg->mn_Node.ln_Name;
     dbg("[BMHD] Ordner-Treiber: Startpaket\n");
     struct DeviceNode *dn = BADDR(pk->dp_Arg3);
+    fs->usb = unit == BMHD_USB_UNIT;
+    if (fs->usb) {                               /* v1.57: no stick needed to start */
+        dn->dn_Task = fs->port;
+        reply_pkt(fs, pk, DOSTRUE, 0);
+        usb_timer(fs);
+        dbg("[BMHD] USB0: Treiber laeuft\n");
+        fs_dos(fs);
+    } else {
     LONG rk = fs_call(fs, BMHD_FS_LOOKUP, 0, 0, 0, "", &fs->fi, sizeof fs->fi);
     if (rk <= 0) {
         dbg("[BMHD] Ordner-Treiber: Wurzel fehlt\n");
@@ -657,6 +812,7 @@ void fs_main(struct BMHDDev *d, ULONG unit)
     /* v0.86: a drive that is not booted from starts once DOS runs, and may
        hear nothing until someone opens it - so it makes its volume now */
     if (d->mb->unit_info[unit].bootpri < 0) fs_dos(fs);
+    }
     /* the volume only once the first packet comes: while DOS is still
        starting up, MakeDosEntry/AddDosEntry from here broke the boot
        (alert 0100000F, then a reset) */
@@ -665,7 +821,8 @@ void fs_main(struct BMHDDev *d, ULONG unit)
     for (;;) {
         /* no volume yet (v0.86): once DOS is there it is tried every 0.1 s,
            whether packets come or not */
-        if (!fs->vol && fs->dos && fs->newvol) {
+        if (fs->usb) usb_wait(fs);                   /* v1.57: and the stick coming or going */
+        else if (!fs->vol && fs->dos && fs->newvol) {
             fs_dos(fs);
             struct List *ml = (struct List *)((UBYTE *)fs->port + 20);     /* mp_MsgList */
             if (!fs->vol && !ml->lh_Head->ln_Succ) {
@@ -682,6 +839,10 @@ void fs_main(struct BMHDDev *d, ULONG unit)
                 npk++;
                 dbg("[BMHD] Einheit "); dbg_char((char)('0' + unit)); dbg(" Paket "); dbg_hex((ULONG)pk->dp_Type); dbg("\n");
             }
+            if (fs->usb && !fs->have && !usb_nodisk_ok(pk->dp_Type)) {   /* v1.57: no stick in USB0: */
+                reply_pkt(fs, pk, pk->dp_Type == 82 || pk->dp_Type == 87 ? -1 : 0, ERR_NO_DISK);
+                continue;
+            }
             switch (pk->dp_Type) {
             case 8: {                                         /* LOCATE_OBJECT */
                 char nm[256];
@@ -693,6 +854,7 @@ void fs_main(struct BMHDDev *d, ULONG unit)
             }
             case 15:                                          /* FREE_LOCK */
                 if (pk->dp_Arg1) free_lock(fs, BADDR(pk->dp_Arg1));
+                if (fs->stale && !locks_on(fs, fs->stale) && vol_free(fs, fs->stale, 1)) fs->stale = 0;   /* v1.57 */
                 r1 = DOSTRUE;
                 break;
             case 19:                                          /* COPY_DIR */
@@ -857,7 +1019,7 @@ void fs_main(struct BMHDDev *d, ULONG unit)
                 break;
             }
             case 21: case 28: case 34:                        /* SET_PROTECT SET_COMMENT SET_DATE: FAT keeps none */
-                if (fs->d->mb->unit_info[fs->unit].readonly) r2 = ERR_WRITE_PROT;
+                if (fs_ui(fs)->readonly) r2 = ERR_WRITE_PROT;
                 else r1 = DOSTRUE;
                 break;
             case 1001:                                        /* SET_OWNER */
@@ -933,6 +1095,36 @@ static void mount_folder(struct BMHDDev *d, struct Library *eb, APTR cd, ULONG u
     AddBootNode(eb, ui->bootpri, ADNF_STARTPROC, dn, ui->bootpri <= -128 ? 0 : cd);
     d->mounted++;
     dbg("[BMHD] folder drive "); dbg(dname); dbg(ui->bootpri <= -128 ? " (not bootable)\n" : "\n");
+}
+
+/* v1.57: USB0:, the USB stick - always there on a Pi with the drive, a
+   stick or not; never booted from */
+static void mount_usb(struct BMHDDev *d, struct Library *eb)
+{
+    if (!d->mb->usb.present) return;
+    if (name_used(d->used, d->nused, "USB0")) { dbg("[BMHD] USB0: the name is taken\n"); return; }
+    ULONG env[20];
+    memset(env, 0, sizeof env);
+    env[0] = 19; env[1] = 128; env[3] = 1; env[4] = 1; env[5] = 1; env[10] = 1;
+    env[11] = 5; env[12] = MEMF_PUBLIC; env[13] = 0x7fffffff; env[14] = 0x7ffffffe;
+    env[15] = (ULONG)-128; env[16] = 0x444F5300; env[19] = 0;
+    char *dname = AllocMem(8, MEMF_PUBLIC | MEMF_CLEAR);
+    ULONG *pp = AllocMem(4 * 24, MEMF_PUBLIC | MEMF_CLEAR);
+    if (!dname || !pp) return;
+    dname[0] = 'U'; dname[1] = 'S'; dname[2] = 'B'; dname[3] = '0';
+    pp[0] = (ULONG)dname; pp[1] = (ULONG)NAME; pp[2] = BMHD_USB_UNIT; pp[3] = 0;
+    for (int k = 0; k < 20; k++) pp[4 + k] = env[k];
+    struct DeviceNode *dn = MakeDosNode(eb, pp);
+    if (!dn) return;
+    dn->dn_SegList = handler_seg(d, BMHD_USB_UNIT);
+    dn->dn_GlobalVec = (BPTR)-1;
+    dn->dn_StackSize = 8192;
+    dn->dn_Priority = 10;
+    if (!dn->dn_SegList) return;
+    AddBootNode(eb, -128, ADNF_STARTPROC, dn, 0);
+    if (d->nused < 16) { d->used[d->nused][0] = 'U'; d->used[d->nused][1] = 'S'; d->used[d->nused][2] = 'B'; d->used[d->nused][3] = '0'; d->used[d->nused][4] = 0; d->nused++; }
+    d->mounted++;
+    dbg("[BMHD] USB0 mounted (USB stick drive)\n");
 }
 
 /* v1.47: CD0 without anything on the Amiga's disks (F11 Drives "CD0
@@ -1043,7 +1235,7 @@ struct BMHDDev *dev_init(struct BMHDDev *d, BPTR seg)
     net_install(d->mb);              /* v1.43: uaenet.device (net.c) */
     ULONG n = d->mb->units;
     dbg("[BMHD] page at "); dbg_hex(page); dbg(", units "); dbg_hex(n); dbg("\n");
-    if (!n && !(d->mb->reserved[0] & BMHD_OPT_CD0)) { d->mb->reserved[1] = 0x8000u; return d; }
+    if (!n && !(d->mb->reserved[0] & BMHD_OPT_CD0) && !d->mb->usb.present) { d->mb->reserved[1] = 0x8000u; return d; }
     struct Library *eb = OpenLibrary("expansion.library", 36);
     UBYTE *blk = AllocMem(512, MEMF_PUBLIC);
     if (eb && blk) {
@@ -1058,6 +1250,7 @@ struct BMHDDev *dev_init(struct BMHDDev *d, BPTR seg)
             if (d->mb->unit_info[u].present && (d->mb->unit_info[u].flags & BMHD_UF_FOLDER))
                 mount_folder(d, eb, cd, u);
         mount_cd(d, eb);                               /* v1.47: after the drives' names */
+        mount_usb(d, eb);                              /* v1.57: USB0:, the USB stick */
     }
     if (blk) FreeMem(blk, 512);
     if (eb) CloseLibrary(eb);

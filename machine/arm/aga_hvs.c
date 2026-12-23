@@ -2188,7 +2188,7 @@ enum { OI_SCAN, OI_SHAPE, OI_MASK, OI_LOOK, OI_SIZE, OI_SCALE, OI_BRIGHT, OI_GAM
        OI_NFLOPPY, OI_DH0, OI_DH1, OI_DH2, OI_DH3, OI_HDINFO, OI_KBINFO, OI_KBTIME, OI_PICLOCK, OI_FLTURBO, OI_HDMIMODE,
        OI_PAD_INFO, OI_PAD_PORT, OI_PAD_FIRE, OI_PAD_FIRE2, OI_PAD_UP, OI_PAD_AUTO, OI_PAD_RATE, OI_KB_AUTO, OI_PAD_HELD, OI_PI_TEMP, OI_STEREO, OI_MOUSE_SPEED, OI_AFILTER, OI_HDFNEW, OI_PI_MHZ, OI_AUDCH, OI_EMURAM, OI_CPUSPEED, OI_CD0, OI_RCTRL,
        OI_BT_STATE, OI_BT_SCAN, OI_BT_DEV0, OI_BT_DEV1, OI_BT_DEV2, OI_BT_DEV3, OI_BT_PAIRED,
-       OI_WLAN_ON, OI_WLAN_NET, OI_WLAN_STATE, OI_WLAN_ADDR, OI_WLAN_SMB, OI_WLAN_SMBPW, OI_WLAN_AMIGA, OI_CD0AUTO, OI_PAD_MENU, OI_CHIPSPEED,
+       OI_WLAN_ON, OI_WLAN_NET, OI_WLAN_STATE, OI_WLAN_ADDR, OI_WLAN_SMB, OI_WLAN_SMBPW, OI_WLAN_AMIGA, OI_CD0AUTO, OI_PAD_MENU, OI_CHIPSPEED, OI_USB, OI_USBAUTO,
        OI_ACT_SAVE, OI_ACT_DEFAULT, OI_ACT_RESTART, OI_ACT_OFF, OI_HELP,
        OI_CAT_SYSTEM, OI_CAT_MEM, OI_CAT_DISPLAY, OI_CAT_FLOPPY, OI_CAT_MENU, OI_CAT_DRIVES, OI_CAT_PAD, OI_CAT_SOUND, OI_CAT_BT, OI_CAT_WLAN, OI_N };
 static const char *const osd_label[OI_N] = {
@@ -2202,7 +2202,7 @@ static const char *const osd_label[OI_N] = {
     "Floppy drives", "DH0", "DH1", "DH2", "DH3", "Driver", "Keyboard info", "Times (ms)", "Pi clock", "Floppy turbo", "HDMI output",
     "Controller", "Amiga port", "Fire", "Fire 2", "Jump", "Autofire", "Autofire rate", "Keyboard autofire", "Buttons held", "Temperature", "Stereo", "Mouse speed", "Audio filter", "New hard disk", "Clock (measured)", "Sound channels", "Emu68 RAM", "CPU speed", "CD0", "Right Ctrl",
     "Bluetooth", "Search controllers", "Found 1", "Found 2", "Found 3", "Found 4", "Paired",
-    "WLAN", "Network", "Status", "File page", "Share", "Share password", "Amiga in network", "CD0 automatic", "Menu button", "Chip RAM speed",
+    "WLAN", "Network", "Status", "File page", "Share", "Share password", "Amiga in network", "CD0 automatic", "Menu button", "Chip RAM speed", "USB stick", "USB automatic",
     "Save", "Defaults", "Restart", "Power off", "Help",
     "System", "Memory", "Display", "Floppy drives", "Menu", "Drives", "Controller", "Sound", "Bluetooth", "WLAN",
 };
@@ -2217,7 +2217,7 @@ static const char *const osd_label_de[OI_N] = {
     "Diskettenlaufwerke", "DH0", "DH1", "DH2", "DH3", "Treiber", "Tastatur-Info", "Zeiten (ms)", "Pi-Takt", "Disketten-Turbo", "HDMI-Ausgabe",
     "Controller", "Amiga-Port", "Feuer", "Feuer 2", "Springen", "Dauerfeuer", "Dauerfeuer-Rate", "Tastatur-Dauerfeuer", "Gedrueckt", "Temperatur", "Stereo", "Maus-Tempo", "Audiofilter", "Neue Festplatte", "Takt (gemessen)", "Tonkanaele", "Emu68-RAM", "CPU-Tempo", "CD0", "Rechte Strg",
     "Bluetooth", "Controller suchen", "Gefunden 1", "Gefunden 2", "Gefunden 3", "Gefunden 4", "Gekoppelt",
-    "WLAN", "Netzwerk", "Status", "Dateiseite", "Freigabe", "Freigabe-Passwort", "Amiga im Netz", "CD0 automatisch", "Menue-Taste", "Chip-RAM-Tempo",
+    "WLAN", "Netzwerk", "Status", "Dateiseite", "Freigabe", "Freigabe-Passwort", "Amiga im Netz", "CD0 automatisch", "Menue-Taste", "Chip-RAM-Tempo", "USB-Stick", "USB automatisch",
     "Speichern", "Standard", "Neustart", "Ausschalten", "Hilfe",
     "System", "Speicher", "Bild", "Diskettenlaufwerke", "Menue", "Laufwerke", "Controller", "Ton", "Bluetooth", "WLAN",
 };
@@ -2273,7 +2273,11 @@ static const uint8_t *osd_bt_rows(int *n)
 static int osd_bt_forget;           /* Gekoppelt: second Enter forgets them all */
 static int osd_hd_scanned;          /* amiga/hdf + amiga/hdd read once per menu opening */
 /* like BMCA: how many floppy drives, and DH0-DH3 (an image, a folder or off) */
-static const uint8_t osd_list_drives[] = { OI_NFLOPPY, OI_FLTURBO, OI_DH0, OI_DH1, OI_DH2, OI_DH3, OI_CD0, OI_CD0AUTO, OI_HDINFO, OI_HDFNEW };
+static const uint8_t osd_list_drives[] = { OI_NFLOPPY, OI_FLTURBO, OI_DH0, OI_DH1, OI_DH2, OI_DH3, OI_CD0, OI_CD0AUTO,
+                                           OI_USB, OI_USBAUTO, OI_HDINFO, OI_HDFNEW };   /* v1.57: the USB stick */
+/* Pi 3 and Zero 2 W: no USB0: (their USB stack has no sticks for the Amiga yet) - the two rows are left out */
+static const uint8_t osd_list_drives_nousb[] = { OI_NFLOPPY, OI_FLTURBO, OI_DH0, OI_DH1, OI_DH2, OI_DH3, OI_CD0, OI_CD0AUTO,
+                                                 OI_HDINFO, OI_HDFNEW };
 static int osd_pick = -1, osd_pick_row;   /* DHn: the choice list is open (n), its row; 4 = CD0 */
 #define PICK_CD 4
 #define OSD_LIST(a) a, (int)sizeof(a)
@@ -2294,6 +2298,7 @@ static int osd_confirm;             /* action waiting for a second Enter */
 static int osd_act_result;          /* last action: 1 ok, <0 error    */
 #include "bm_cfg.h"
 #include "bm_version.h"
+#include "bm_usb.h"
 static int osd_en(void) { return bm_osd_lang_en(); }
 static void osd_bt_refresh(void);
 static const char *osd_lbl(int item)
@@ -2765,6 +2770,25 @@ static void osd_value_text(int item, char *buf)
     }
     case OI_WLAN_SMBPW: { extern const char *bm_net_smb_password(void); s = bm_net_smb_password(); break; }
     case OI_CD0AUTO: { extern volatile int bm_cd_auto; s = bm_cd_auto ? (osd_en() ? "On" : "An") : (osd_en() ? "Off" : "Aus"); break; }
+    case OI_USBAUTO: { s = bm_usb_auto ? (osd_en() ? "On" : "An") : (osd_en() ? "Off" : "Aus"); break; }
+    case OI_USB: {                                       /* v1.57: "MYSTICK: eject", "7,5 GB: mount" */
+        int st = bm_usbd_state(), en = osd_en();
+        if (st == BM_USBD_NONE) { s = en ? "no stick" : "kein Stick"; break; }
+        if (st == BM_USBD_NOFS) { s = en ? "no FAT32/exFAT" : "kein FAT32/exFAT"; break; }
+        char *p = buf;
+        if (st == BM_USBD_MOUNTED) {
+            const char *l = bm_usbd_label();
+            for (int i = 0; l[i] && i < 14; i++) *p++ = l[i];
+        } else {
+            uint32_t mb = bm_usbd_mb();
+            if (mb >= 1024u) { p = osd_num(p, (int)(mb / 1024u)); *p++ = en ? '.' : ','; p = osd_num(p, (int)(mb % 1024u * 10u / 1024u)); *p++ = ' '; *p++ = 'G'; *p++ = 'B'; }
+            else { p = osd_num(p, (int)mb); *p++ = ' '; *p++ = 'M'; *p++ = 'B'; }
+        }
+        const char *a = st == BM_USBD_MOUNTED ? (en ? ": eject" : ": auswerfen") : (en ? ": mount" : ": einhaengen");
+        while (*a) *p++ = *a++;
+        *p = 0;
+        return;
+    }
     case OI_WLAN_AMIGA: {   /* v1.47: behind the Pi (10.0.2.15) or its own address in the home network */
         extern volatile int bm_anet_lan;
         extern uint32_t bm_anet_lan_ip(void);
@@ -3147,6 +3171,13 @@ static void osd_change(int item, int dir)
     case OI_WLAN_NET: case OI_WLAN_STATE: case OI_WLAN_ADDR: case OI_WLAN_SMB: case OI_WLAN_SMBPW: return;
     case OI_WLAN_AMIGA: { extern volatile int bm_anet_lan; bm_anet_lan = !bm_anet_lan; return; }
     case OI_CD0AUTO: { extern volatile int bm_cd_auto; bm_cd_auto = !bm_cd_auto; return; }   /* at the next start */
+    case OI_USBAUTO: bm_usb_auto = !bm_usb_auto; return;                 /* v1.57: right away */
+    case OI_USB: {                                                       /* v1.57: mount / eject */
+        int st = bm_usbd_state();
+        if (st == BM_USBD_MOUNTED) bm_usbd_eject();
+        else if (st == BM_USBD_IN) bm_usbd_mount();
+        return;
+    }
     case OI_BT_SCAN: { extern void bm_bt_scan(void); extern int bm_bt_scanning(void); if (!bm_bt_scanning()) bm_bt_scan(); return; }
     case OI_BT_DEV0: case OI_BT_DEV1: case OI_BT_DEV2: case OI_BT_DEV3: {
         extern int bm_bt_found(void);
@@ -3228,7 +3259,11 @@ static const uint8_t *osd_cat_list(int cat, int *n)
     case OI_CAT_DISPLAY: *n = (int)sizeof osd_list_display; return osd_list_display;
     case OI_CAT_FLOPPY:  *n = (int)sizeof osd_list_floppy;  return osd_list_floppy;
     case OI_CAT_MENU:    *n = (int)sizeof osd_list_menu;    return osd_list_menu;
-    case OI_CAT_DRIVES:  *n = (int)sizeof osd_list_drives;  return osd_list_drives;
+    case OI_CAT_DRIVES: {
+        extern volatile int bm_usb_host;              /* v1.57: USB0: only where there is one */
+        if (!bm_usb_host) { *n = (int)sizeof osd_list_drives_nousb; return osd_list_drives_nousb; }
+        *n = (int)sizeof osd_list_drives;  return osd_list_drives;
+    }
     case OI_CAT_PAD:     *n = (int)sizeof osd_list_pad;     return osd_list_pad;
     case OI_CAT_SOUND:   *n = (int)sizeof osd_list_sound;   return osd_list_sound;
     case OI_CAT_BT:      return osd_bt_rows(n);
@@ -4585,7 +4620,8 @@ static void osd_draw(const struct osd_fb *f)
                 int ro = it == OI_CPU || it == OI_FASTRAM || it == OI_EMURAM || it == OI_HDINFO || it == OI_KBINFO ||
                          it == OI_KBTIME || it == OI_PAD_INFO || it == OI_PAD_HELD || it == OI_PI_TEMP ||
                          it == OI_PI_MHZ || it == OI_BT_STATE || it == OI_WLAN_NET || it == OI_WLAN_STATE || it == OI_WLAN_ADDR ||
-                         it == OI_WLAN_SMB || it == OI_WLAN_SMBPW;
+                         it == OI_WLAN_SMB || it == OI_WLAN_SMBPW ||
+                         (it == OI_USB && bm_usbd_state() != BM_USBD_IN && bm_usbd_state() != BM_USBD_MOUNTED);
                 int k = 0, maxv = rcols - lab - 4;
                 if (maxv < 4) maxv = 4;
                 if (!ro) { vv[k++] = '<'; vv[k++] = ' '; }
@@ -4607,6 +4643,14 @@ static void osd_draw(const struct osd_fb *f)
         hl = en ? "<> model  Enter restart  Esc close" : "<> Modell  Enter Neustart  Esc zu";
     else
         hl = en ? "<> value  Up/Down line  Enter  Esc back" : "<> Wert  Hoch/Runter Zeile  Enter  Esc zurueck";
+    {   /* v1.57: on the USB stick's rows a warning instead, in Kickstart 1.3's orange */
+        int it = osd_level && osd_row >= 0 && osd_row < osd_list_n ? osd_list[osd_row] : -1;
+        if (it == OI_USB || it == OI_USBAUTO) {
+            osd_text(f, x + cw, y_bot + ch / 2,
+                     en ? "Always eject the stick here before pulling it out" : "Stick vor dem Abziehen immer hier auswerfen", orange);
+            return;
+        }
+    }
     osd_text(f, x + cw, y_bot + ch / 2, hl, dim);
 }
 

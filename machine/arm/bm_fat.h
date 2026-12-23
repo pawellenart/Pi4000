@@ -23,7 +23,8 @@ typedef struct {
     uint32_t mtime;         /* last change, DOS format: date << 16 | time    */
 } bm_file_t;
 
-/* Mount the n-th FAT32 or exFAT partition of the card (1 = boot, 2 = data). */
+/* Mount the n-th FAT32 or exFAT partition of the card (1 = boot, 2 = data).
+   0 (v1.57, a USB stick): one without a partition table, else its first. */
 int bm_fat_mount(int nth);
 /* 1 when the mounted partition is exFAT */
 int bm_fat_is_exfat(void);
@@ -82,5 +83,8 @@ int bm_fat_rename(const char *from, const char *todir, const char *name);
 /* Size and free space of the mounted partition, in bytes. The first call
    may take a moment (FAT32: the whole FAT is counted once). 0 = ok. */
 int bm_fat_space(uint64_t *total, uint64_t *free);
+
+/* v1.57: the volume label (Latin-1, trailing blanks cut; "" = none) */
+int bm_fat_label(char *out, int max);
 
 #endif

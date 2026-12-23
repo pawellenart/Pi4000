@@ -154,6 +154,19 @@ struct bmhd_net {
     struct bmhd_netslot rx[BMHD_NET_RX], tx[BMHD_NET_TX];
 };
 
+/* v1.57: the USB stick as the drive USB0: (unit BMHD_USB_UNIT). The folder
+   commands (BMHD_FS_*) on it carry the mount they are meant for: unit =
+   BMHD_USB_UNIT | mgen << 8. A request for an older mount - the stick was
+   ejected, pulled or changed since - is answered with -226 (ERROR_NO_DISK). */
+#define BMHD_USB_UNIT  5u
+struct bmhd_usb {
+    uint32_t present;       /* this Pi has the drive (Pi 4, 400, 500) */
+    uint32_t mounted;       /* a stick's file system is mounted */
+    uint32_t mgen;          /* counts every mount and eject */
+    struct bmhd_unit ui;    /* volname = the stick's label, readonly */
+};
+_Static_assert(sizeof(struct bmhd_usb) == 76, "bmhd_usb");
+
 struct bmhd_shared {
     uint32_t magic, version, units, bufbytes;        /* 0x00 */
     uint32_t state, seq, cmd, unit;                  /* 0x10 */
@@ -166,7 +179,8 @@ struct bmhd_shared {
     uint32_t net_req;       /* v1.54, C:WaitNet: 1 = asking; the kernel answers and sets it to 0 */
     uint32_t net_state;     /* BMHD_NET_*: the Pi's WLAN */
     uint32_t net_ip;        /* the Pi's own address in the network, when ready */
-    uint8_t  pad[0x200 - 0x1a4];
+    struct bmhd_usb usb;    /* v1.57: the USB stick drive USB0: (0x1a4 .. 0x1f0) */
+    uint8_t  pad[0x200 - 0x1f0];
     uint8_t  data[BMHD_BUF];                         /* 0x200 */
     uint32_t clut[256];                              /* RTG 8 bit: 0x00RRGGBB (68k SetColorArray) */
     struct bmhd_cursor cursor;                       /* RTG: the hardware mouse sprite (v1.21) */

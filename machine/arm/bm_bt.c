@@ -656,6 +656,13 @@ static void pad_out(void)
     int p2 = bm_pad_port1 ? 0 : 1;               /* like the first USB pad */
     uint16_t joy = (uint16_t)((left ? 0x0200u : 0u) | ((left ^ up) ? 0x0100u : 0u) |
                               (right ? 0x0002u : 0u) | ((right ^ down) ? 0x0001u : 0u));
+    {   /* v1.57: a port with a GPIO joystick on it is the stick's (PR #33) -
+           autofire and the menu-button path too: they could clear its
+           JOY1DAT and fire while the menu is open */
+        extern volatile int bm_gpio_joy_mode;
+        int g = __atomic_load_n(&bm_gpio_joy_mode, __ATOMIC_ACQUIRE);
+        if (g && (p2 == 1 || g == 2)) return;
+    }
     aga_virtual_joy_set(p2, joy, (l & 1u) != 0u);
     aga_virtual_pad_auto(p2, autof);
     aga_virtual_pad_buttons(p2, l);

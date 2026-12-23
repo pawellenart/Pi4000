@@ -604,6 +604,7 @@ if(AGA_PISTORM)
             ${AGA_PISTORM}/arm/bm_shot.c
             ${AGA_PISTORM}/arm/bm_bt.c
             ${AGA_PISTORM}/arm/bm_led.c
+            ${AGA_PISTORM}/arm/bm_fat_usb.c
         )
         set_source_files_properties(
             ${AGA_PISTORM}/arm/bm_sd.c
@@ -617,14 +618,21 @@ if(AGA_PISTORM)
             ${AGA_PISTORM}/arm/bm_shot.c
             ${AGA_PISTORM}/arm/bm_bt.c
             ${AGA_PISTORM}/arm/bm_led.c
+            ${AGA_PISTORM}/arm/bm_fat_usb.c
             PROPERTIES COMPILE_FLAGS "-Wno-unused-parameter -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0")
         # Pi4000: the Pi 4 / Pi 400 has no DWC2 USB stack - its own xHCI (VL805)
         if(NOT FRF_USB_HOST)
+            if(NOT AGA_PI3 AND NOT AGA_PI5)
+                # v1.57: Atari joysticks on GPIO, Pi 4/400 only (PR #33)
+                target_compile_definitions(Emu68.elf PRIVATE BM_GPIO_JOY=1)
+                target_sources(Emu68.elf PRIVATE ${AGA_PISTORM}/arm/bm_gpio_joy.c)
+            endif()
             target_sources(Emu68.elf PRIVATE
                 ${AGA_PISTORM}/arm/bm_xhci.c
+                ${AGA_PISTORM}/arm/bm_msc.c
                 ${CMAKE_SOURCE_DIR}/src/frf_usb/native/frf_native_keyboard.c)
             target_include_directories(Emu68.elf PRIVATE ${CMAKE_SOURCE_DIR}/src/frf_usb/native ${CMAKE_SOURCE_DIR}/src/frf_usb)
-            set_source_files_properties(${AGA_PISTORM}/arm/bm_xhci.c
+            set_source_files_properties(${AGA_PISTORM}/arm/bm_xhci.c ${AGA_PISTORM}/arm/bm_msc.c
                 PROPERTIES COMPILE_FLAGS "-Wno-unused-parameter -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0")
         endif()
         # v1.28: WLAN (bm_wlan.c) and the network on it (bm_net.c, lwIP - BSD)
