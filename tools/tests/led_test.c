@@ -15,6 +15,12 @@ int bm_wlan_state(void) { return 0; }
 void bm_wlan_stats(uint32_t *a, uint32_t *b, uint32_t *c) { (void)a; (void)b; (void)c; }
 void frf_vcia_peek(uint32_t o[9]) { (void)o; }
 
+extern volatile int bm_led_pin[3], bm_led_active_low;
+void bm_led_configure(uint32_t rev, int power, int disk, int wlan);
+void test_pin_set(int p, int on);
+static uint32_t reg, mask;
+void gw(uint32_t off, uint32_t v) { reg = off; mask = v; }
+
 static int bad;
 static void check(int ok, const char *what) { printf("%s %s\n", ok ? "ok " : "!! ", what); bad += !ok; }
 
@@ -24,10 +30,46 @@ int main(void)
     check(bm_led_pin_ok(23) && bm_led_pin_ok(2) && bm_led_pin_ok(27), "Pins 2, 23, 27 erlaubt");
     check(!bm_led_pin_ok(0) && !bm_led_pin_ok(1) && !bm_led_pin_ok(14) && !bm_led_pin_ok(15) && !bm_led_pin_ok(28) && !bm_led_pin_ok(34) && !bm_led_pin_ok(-1),
           "Pins 0, 1, 14, 15, 28, 34 gesperrt");
-    int on = 0, n = 0;
-    for (uint64_t t = 0; t < f; t += f / 10000, n++) on += bm_led_power_level(1, 0, 1, t, f);
-    check(on * 100 / n >= 20 && on * 100 / n <= 30, "Power gedimmt (Filter aus): etwa ein Viertel der Zeit an");
-    check(bm_led_power_level(1, 1, 1, 12345, f) && bm_led_power_level(1, 0, 0, 12345, f), "Power hell: Filter an, oder Dimmen aus");
+    const uint32_t pi400 = 0xc03130;
+    bm_led_configure(pi400, -2, -1, -1);
+    check(bm_led_pin[0] == 42, "Pi 400 auto");
+    bm_led_configure(0x1c03131, 42, 42, 42);
+    check(bm_led_pin[0] == 42 && bm_led_pin[1] == -1 && bm_led_pin[2] == -1,
+          "Pi 400 revision flags, explicit power wins");
+    bm_led_configure(pi400, -2, 42, 42);
+    check(bm_led_pin[0] == -1 && bm_led_pin[1] == 42, "disk overrides auto");
+    bm_led_configure(pi400, -1, 41, 42);
+    check(bm_led_pin[0] == -1 && bm_led_pin[1] == -1 && bm_led_pin[2] == -1,
+          "off, reserved GPIO, no native WLAN");
+    bm_led_configure(pi400, 10, 10, 11);
+    check(bm_led_pin[0] == 10 && bm_led_pin[1] == -1 && bm_led_pin[2] == 11,
+          "external overrides auto, duplicate disabled");
+    uint32_t others[] = { 0, 0x130, 0xa02082, 0xc03111, 0x902120, 0xd04190 };
+    for (unsigned i = 0; i < sizeof others / sizeof others[0]; i++) {
+        bm_led_configure(others[i], -2, 9, 11);
+        check(bm_led_pin[0] == -1 && bm_led_pin[1] == 9 && bm_led_pin[2] == 11,
+              "other board, no automatic power");
+        bm_led_configure(others[i], 42, 42, -1);
+        check(bm_led_pin[0] == -1 && bm_led_pin[1] == -1, "GPIO 42 blocked");
+    }
+    for (int low = 0; low <= 1; low++) {
+        bm_led_active_low = low;
+        for (int lit = 0; lit <= 1; lit++) {
+            test_pin_set(42, lit);
+            check(reg == (lit ? 0x20 : 0x2c) && mask == 1024, "native active high, bank 1");
+            test_pin_set(10, lit);
+            check(reg == ((lit ^ low) ? 0x1c : 0x28) && mask == 1024, "external polarity, bank 0");
+        }
+    }
+    int on = 0, rises = 0, prev = 0;
+    for (uint64_t t = 0; t < f; t += f / 4000) {
+        int level = bm_led_power_level(1, 0, 1, t, f);
+        on += level;
+        rises += level && !prev;
+        prev = level;
+    }
+    check(on == 1000 && rises == 250, "250 Hz, 25% duty at 4 kHz");
+    check(bm_led_power_level(1, 1, 1, 123456, f) && bm_led_power_level(1, 0, 0, 123456, f), "Power hell: Filter an, oder Dimmen aus");
     check(!bm_led_power_level(0, 1, 1, 12345, f), "Power aus nach dem Ausschalten");
     uint64_t t0 = 1000 * f;
     check(!bm_led_disk_level(0, t0, f), "Laufwerk: ohne Zugriff aus");

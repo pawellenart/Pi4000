@@ -1,6 +1,6 @@
 /* bm_led.c — Pi4000 v1.54: LEDs on the Pi's GPIO pins, for a case with its
  * own lights (issue #30). Three, each set in amiga/dat/bm-amiga.ini by its
- * GPIO number, off when not set:
+ * GPIO number, power defaults to auto on Pi 400:
  *
  *   led_power=23   on while the Amiga runs; dimmed when the audio filter is
  *                  off (CIA-A PRA bit 1, /LED) as on the real machine;
@@ -11,7 +11,7 @@
  *                  traffic (like Linux's netdev trigger with link, rx, tx)
  *   led_active_low=on   for LEDs wired from 3.3 V to the pin
  *
- * Header pins 2-27 only, not 14/15 (the serial port). Pi 3, 4, 400; on the
+ * Pi 400 power or disk on GPIO 42. Header pins 2-27, not 14/15 (the serial port). Pi 3, 4, 400; on the
  * Pi 500 the pins are behind the RP1 chip - not yet there. Core 2, every
  * round of its loop (start.c).
  *
@@ -34,7 +34,33 @@ extern void bm_wlan_stats(uint32_t *rx, uint32_t *tx, uint32_t *errs);
 
 int bm_led_pin_ok(int p) { return p >= 2 && p <= 27 && p != 14 && p != 15; }
 
-#if !defined(AGA_PI5) && !defined(BM_LED_HOST_TEST)
+/* -2 selects automatic power, -1 disables a channel. */
+void bm_led_configure(uint32_t rev, int power, int disk, int wlan)
+{
+    int pi400 = (rev & (1u << 23)) && ((rev >> 4) & 0xffu) == 0x13u;
+    if (power == -2) power = pi400 && disk != 42 ? 42 : -1;
+    int pins[] = { power, disk, wlan };
+    static const char *const names[] = { "power", "drives", "WLAN" };
+    for (int i = 0; i < 3; i++) {
+        int p = pins[i];
+        if (p >= 0 && !bm_led_pin_ok(p) && !(pi400 && i < 2 && p == 42)) {
+            kprintf("[LED] %s: GPIO %d unavailable - left off\n", names[i], p);
+            p = -1;
+        }
+        for (int j = 0; j < i; j++) {
+            if (p >= 0 && bm_led_pin[j] == p) {
+                kprintf("[LED] %s: GPIO %d already used - left off\n", names[i], p);
+                p = -1;
+            }
+        }
+        bm_led_pin[i] = p;
+    }
+}
+
+#ifndef AGA_PI5
+#ifdef BM_LED_HOST_TEST
+extern void gw(uint32_t off, uint32_t v);
+#else
 #define GPIO_BASE 0xf2200000ul                   /* Emu68's mapping of 0x7e200000 */
 static inline uint32_t sw32(uint32_t v)
 {
@@ -54,11 +80,17 @@ static void pin_out(int p)                       /* function select: output */
     f |= 1u << s;
     gw(off, f);
 }
+#endif
+static int active_low(int p) { return p != 42 && bm_led_active_low; }
+
 static void pin_set(int p, int on)
 {
-    if (bm_led_active_low) on = !on;
-    gw(on ? 0x1c : 0x28, 1u << p);               /* GPSET0 / GPCLR0 */
+    if (active_low(p)) on = !on;
+    gw((on ? 0x1c : 0x28) + 4u * (p / 32), 1u << (p % 32));
 }
+#ifdef BM_LED_HOST_TEST
+void test_pin_set(int p, int on) { pin_set(p, on); }
+#endif
 #endif
 
 #ifndef BM_LED_HOST_TEST
@@ -110,13 +142,8 @@ void bm_led_service(void)
         for (int i = 0; i < 3; i++) {
             int p = bm_led_pin[i];
             if (p < 0) continue;
-            if (!bm_led_pin_ok(p)) {
-                kprintf("[LED] %s: GPIO %d cannot be used (2-27, not 14/15) - left off\n", nm[i], p);
-                bm_led_pin[i] = -1;
-                continue;
-            }
             pin_out(p);
-            kprintf("[LED] %s on GPIO %d%s\n", nm[i], p, bm_led_active_low ? " (active low)" : "");
+            kprintf("[LED] %s on GPIO %d%s\n", nm[i], p, active_low(p) ? " (active low)" : "");
         }
     }
     static uint64_t cia_at; static int lit = 1;

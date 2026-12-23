@@ -194,7 +194,26 @@ static void line_reset(void)
 
 /* One command. data: 0 none, 1 read, 2 write - nblk blocks of blksz bytes
    through the data port (buf, little-endian bytes as on the wire). */
+/* v1.59: what the SDIO bus costs, for amiga/sys/log.txt (issue #39: 1 MB/s from
+   the share on a Pi 4): single register commands (CMD52) count and us; data
+   from the chip and to it (CMD53) bytes and us; of that the word-by-word copy
+   through the data port. bm_log.c prints it every second. */
+volatile uint32_t bm_wlan_bus[7];   /* CMD52 n, us; in bytes, us; out bytes, us; port copy us */
+static uint32_t pio_us;
+static int sd_cmd_raw(uint32_t idx, uint32_t arg, uint32_t flags, int data, uint8_t *buf, uint32_t blksz, uint32_t nblk, uint32_t *resp);
 static int sd_cmd(uint32_t idx, uint32_t arg, uint32_t flags, int data, uint8_t *buf, uint32_t blksz, uint32_t nblk, uint32_t *resp)
+{
+    uint64_t t = us_now();
+    pio_us = 0;
+    int rc = sd_cmd_raw(idx, arg, flags, data, buf, blksz, nblk, resp);
+    uint32_t us = (uint32_t)(us_now() - t);
+    if (!data) { bm_wlan_bus[0]++; bm_wlan_bus[1] += us; }
+    else if (data == 1) { bm_wlan_bus[2] += blksz * nblk; bm_wlan_bus[3] += us; }
+    else { bm_wlan_bus[4] += blksz * nblk; bm_wlan_bus[5] += us; }
+    bm_wlan_bus[6] += pio_us;
+    return rc;
+}
+static int sd_cmd_raw(uint32_t idx, uint32_t arg, uint32_t flags, int data, uint8_t *buf, uint32_t blksz, uint32_t nblk, uint32_t *resp)
 {
     uint64_t t0 = us_now();
     uint32_t inhibit = 1u | ((data || (flags & 3) == R_48B) ? 2u : 0u);
@@ -228,6 +247,7 @@ static int sd_cmd(uint32_t idx, uint32_t arg, uint32_t flags, int data, uint8_t 
                 if (us_now() - t0 > 200000) { sd_errs++; line_reset(); return -7; }
             }
             uint8_t *p = buf + b * blksz;
+            uint64_t tp = us_now();
             for (uint32_t k = 0; k < blksz; k += 4, p += 4) {
                 if (data == 1) {
                     uint32_t w = erd(E_DATA);
@@ -236,6 +256,7 @@ static int sd_cmd(uint32_t idx, uint32_t arg, uint32_t flags, int data, uint8_t 
                     ewr(E_DATA, (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24));
                 }
             }
+            pio_us += (uint32_t)(us_now() - tp);
         }
         t0 = us_now();
         for (;;) {
@@ -1513,6 +1534,7 @@ static void disassoc(void)
 
 static uint64_t join_t;
 static uint64_t join_retry_at;             /* v1.43: 0 = no second try planned */
+static int join_saved;                     /* v1.59: the network from wlan.txt, not one just typed in */
 static uint32_t join_retries;
 static void power_off(void);
 static int join_restarts;                  /* chip restarts since the last connection */
@@ -1626,11 +1648,21 @@ void bm_wlan_request_on(int on)
 void bm_wlan_request_scan(void) { w_want_scan = 1; }
 void bm_wlan_request_join(const char *ssid, const char *pw, int secure)
 {
+    join_saved = 0;
     join_retry_at = 0; join_retries = 0; join_restarts = 0;    /* a new wish: count from the start */
     scpy(w_join_ssid, ssid, sizeof w_join_ssid);
     scpy(w_join_pw, pw ? pw : "", sizeof w_join_pw);
     w_join_secure = secure;
     w_want_join = 1;
+}
+/* v1.59: the saved network at the start (or WLAN switched on): a failure that
+   looks like a wrong password is tried again too (issue #29). After a quick
+   restart the router may still hold the Pi's last connection and let the key
+   exchange run out - that is not the password, and a minute later it works. */
+void bm_wlan_request_join_saved(const char *ssid, const char *pw, int secure)
+{
+    bm_wlan_request_join(ssid, pw, secure);
+    join_saved = 1;
 }
 int bm_wlan_scanning(void) { return scanning || w_want_scan || scan_again_at; }
 
@@ -1971,7 +2003,7 @@ void bm_wlan_service(void)
                Before, only a restart helped (the Pi 400's first search,
                5 GHz and DFS channels, misses an access point now and then) */
             int pw_wrong = w_join_secure && !no_m1 && (join_done || join_fail == 215 || join_fail == 202 || join_fail == 223 || join_fail == 214) && !keyed;
-            if (!pw_wrong && w_join_ssid[0]) {
+            if ((!pw_wrong || join_saved) && w_join_ssid[0]) {
                 uint32_t wait = no_m1 && !join_retries ? 1000000u : join_retries < 3 ? 5000000u << join_retries : 30000000u;
                 join_retries++;
                 join_retry_at = us_now() + wait;

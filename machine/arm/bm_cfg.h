@@ -35,7 +35,7 @@ extern uint32_t    bm_boot_rom_size;
 /* ---- display values stored in the .uae as bm_* ------------------------ */
 
 enum { BMD_SCAN, BMD_SHAPE, BMD_MASK, BMD_LOOK, BMD_SIZE, BMD_SCALE, BMD_BRIGHT,
-       BMD_GAMMA, BMD_FLICKER, BMD_VOLUME, BMD_SOFT_H, BMD_SOFT_V, BMD_N };
+       BMD_GAMMA, BMD_FLICKER, BMD_VOLUME, BMD_SOFT_H, BMD_SOFT_V, BMD_MONITOR, BMD_N };
 /* Values from the boot .uae; valid[i] = 0 when the key is absent. */
 void bm_cfg_display_get(int v[BMD_N], int valid[BMD_N]);
 

@@ -10,7 +10,26 @@ lights, like an A3000 or A4000 front. Pi 3, 4 and 400; not yet on the Pi 500
 | Drives | at every access of the Amiga to its hard disks (HDF images and folders) and the CD drive – like the drive LED on the front of an A3000 / A4000. |
 | WLAN | while the Pi's WLAN is connected; goes out for a moment when data moves. |
 
-## Setting it up
+## Raspberry Pi 400 built-in power light
+
+On boot, a missing `led_power` or `led_power=auto` selects the built-in
+light on a Pi 400. On other boards or if the revision is unknown, auto
+leaves power unassigned. Set just one power option per file.
+
+- `led_power=42` explicitly selects the same light on Pi 400.
+- `led_power=10` selects only the external power light on BCM 10.
+- `led_power=off` leaves power indication to the firmware. The light may stay on.
+- `led_disk=42` uses the built-in light for drives instead of automatic power.
+  It also works alongside an external power light.
+
+GPIO 42 is internal, active high and unaffected by `led_active_low`.
+Only power and disk can use it on Pi 400. If explicit assignments share a pin,
+the first in power, disk, WLAN order wins. Reboot after editing the file.
+The existing CIA-A /LED input is active low and sampled about every 20 ms.
+Dim power uses 250 Hz software PWM at 25% duty. The driver leaves the separate
+firmware expander line PWR_LED_OFF alone.
+
+## Setting up external LEDs
 
 Open `amiga/dat/bm-amiga.ini` on the drive **PI4000** and add the GPIO
 numbers (BCM numbering, as in `pinout` on Raspberry Pi OS), for example:
@@ -22,7 +41,7 @@ led_wlan=11
 ```
 
 These are header pins 19, 21 and 23, side by side, with a ground at pin 20
-and pin 25. Any other free GPIO works too.
+and pin 25. Choose free header GPIOs from the range below.
 
 Leave out the ones you don't have. Further:
 

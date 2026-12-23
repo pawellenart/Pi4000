@@ -339,7 +339,7 @@ void bm_wlan_cfg_set_on(int on)
     cfg_on = on ? 1 : 0;
     cfg_dirty = 1;
     bm_wlan_request_on(on);
-    if (on && cfg_ssid[0]) bm_wlan_request_join(cfg_ssid, cfg_pw, cfg_pw[0] != 0);
+    if (on && cfg_ssid[0]) bm_wlan_request_join_saved(cfg_ssid, cfg_pw, cfg_pw[0] != 0);
 }
 int bm_wlan_cfg_saved(char *ssid, char *pw)
 {
@@ -934,7 +934,7 @@ void bm_net_service(void)
         if (cfg_on > 0) {
             kprintf("[NET] WLAN on (amiga/dat/wlan.txt)%s%s\n", cfg_ssid[0] ? ", network " : "", cfg_ssid);
             bm_wlan_request_on(1);
-            if (cfg_ssid[0]) bm_wlan_request_join(cfg_ssid, cfg_pw, cfg_pw[0] != 0);
+            if (cfg_ssid[0]) bm_wlan_request_join_saved(cfg_ssid, cfg_pw, cfg_pw[0] != 0);
         }
     }
     if (cfg_dirty) { cfg_dirty = 0; cfg_write(); }
