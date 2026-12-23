@@ -183,7 +183,7 @@ Before an image goes to somebody else, walk through
 wsl -d Ubuntu -- bash scripts/wsl-build.sh test
 ```
 
-Expected last line: `29 passed, 1 known failure(s), 0 failed`. The known one,
+Expected last line: `39 passed, 1 known failure(s), 0 failed`. The known one,
 `test_rc13_drive_id`, expects fewer floppy drives than the four that are now
 the default.
 

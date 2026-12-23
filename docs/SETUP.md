@@ -170,6 +170,25 @@ Games on floppy start from the drive. Many expect a slower Amiga: set
 switch **Floppy turbo** off if one does not load. Games installed on the hard
 disk with WHDLoad cause the least trouble.
 
+**CPU speed per game (v1.52):** the Shell command `CPUSpeed` sets the same
+speeds as the menu. Copy it once from `amiga/hdd/tools/cpuspeed` to `C:`
+(make the folder `tools` a drive first: F11 → Drives → a free DH → `[tools]`).
+For a WHDLoad game that needs a slower CPU, put into its tooltypes:
+
+    ExecuteStartup=CPUSpeed A1200
+    ExecuteCleanup=CPUSpeed RESTORE
+
+The game then runs like on an A1200 and Workbench goes back to full speed
+afterwards. `CPUSpeed LIST` shows all speeds (`FULL`, `A4000`, `A3000`,
+`A1200`, `A500` …), `CPUSpeed` alone the one in use. The speed holds until
+power-off or a change in the menu; it is not saved on the card.
+
+**Chip RAM speed (v1.53):** like a real A4000, Pi4000 lets the CPU reach Chip
+RAM only at 7 MHz (**F11 → System → Chip RAM speed: Real**). Programs that
+work a lot in Chip RAM are slow then, as on the real machine. **Fast** lifts
+that, like Amiberry and WinUAE do – handy for Workbench programs, but games
+and demos that count on the real timing may run differently. Save keeps it.
+
 ## 6. Picture, sound, controllers, network
 
 Everything is in F11; the [README](../README.md#settings-f11) lists every item.
@@ -183,7 +202,7 @@ The ones most people need:
 - **Controllers:** F11 → Bluetooth → Search controllers. On the Pi 500 this is a
   [beta](../README.md#raspberry-pi-500) and takes one controller only. USB controllers work on
   the Pi 3. Without one: F11 → Controller → Keyboard joystick.
-- **WLAN** (on the Pi 500 a [beta](../README.md#raspberry-pi-500)): F11 → WLAN:
+- **WLAN:** F11 → WLAN:
   switch it on, choose the network, enter the password (WPA2). Afterwards you can copy ROMs, floppies and disks from the PC:
   - in the browser at `http://pi4000.local`
   - in Windows Explorer at `\\PI4000\amiga`, any user name, password `amiga`

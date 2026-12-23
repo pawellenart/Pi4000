@@ -61,7 +61,16 @@ static uint8_t *load(uint32_t lba)
     return sec;
 }
 
-static void fat_invalidate_nl(void) { sec_lba = 0xffffffffu; sec_dirty = 0; }
+/* Where the last access to a FAT-linked file ended: cluster number idx of the
+   chain that begins at `first` is `clus`. Without it every piece of a file is
+   looked for from the first cluster again: a download got slower and slower
+   (1.6 to 0.95 MB/s over 100 MB). One entry per file, four files at once; the
+   links up to an entry never change unnoticed, see fat_set(). */
+static struct { uint32_t first, idx, clus; } pos[4];
+static int pos_next;
+static void pos_drop(void) { memset(pos, 0, sizeof pos); }
+
+static void fat_invalidate_nl(void) { sec_lba = 0xffffffffu; sec_dirty = 0; pos_drop(); }
 
 static uint32_t cbytes(void) { return f_spc * 512u; }
 static uint32_t clus_lba(uint32_t c) { return f_data + (c - 2) * f_spc; }
@@ -86,6 +95,10 @@ static int fat_set(uint32_t c, uint32_t v)
         uint8_t *s = load(f_fat + n * f_fatsz + c / 128u);
         if (!s) return -1;
         uint8_t *p = s + (c % 128u) * 4u;
+        /* a new cluster or one more at a chain's end leaves the positions kept
+           above as they are; any other change may cut a chain before them */
+        uint32_t old = f_exfat ? le32(p) : le32(p) & 0x0fffffffu;
+        if (!v || (old && old < (f_exfat ? 0xfffffff7u : 0x0ffffff8u))) pos_drop();
         if (f_exfat) put32(p, v);
         else put32(p, (le32(p) & 0xf0000000u) | (v & 0x0fffffffu));
         sec_dirty = 1;
@@ -109,6 +122,25 @@ static chain_t chain_of_file(const bm_file_t *f)
 {
     chain_t ch = { f->clus, f->contig ? nclus_of(f->size) : 0, f->contig };
     return ch;
+}
+/* the file's cluster number *idx, or the last one known before it: *idx is
+   then where the caller has to go on from */
+static uint32_t pos_find(const bm_file_t *f, uint32_t *idx)
+{
+    uint32_t want = *idx;
+    *idx = 0;
+    if (f->contig || f->clus < 2) return f->clus;
+    for (int i = 0; i < 4; i++)
+        if (pos[i].first == f->clus && pos[i].idx <= want) { *idx = pos[i].idx; return pos[i].clus; }
+    return f->clus;
+}
+static void pos_keep(const bm_file_t *f, uint32_t idx, uint32_t c)
+{
+    if (f->contig || f->clus < 2 || is_eoc(c)) return;
+    int k = -1;
+    for (int i = 0; i < 4; i++) if (pos[i].first == f->clus) k = i;
+    if (k < 0) { k = pos_next; pos_next = (pos_next + 1) % 4; }
+    pos[k].first = f->clus; pos[k].idx = idx; pos[k].clus = c;
 }
 static chain_t chain_of_dir(const bm_file_t *d)
 {
@@ -180,20 +212,25 @@ static int mount_exfat(uint32_t lba, const uint8_t *s)
 static int64_t f_free;
 static int fat_mount_nl(int nth)
 {
-    f_ok = 0; f_exfat = 0; f_free = -1;
+    f_ok = 0; f_exfat = 0; f_free = -1; pos_drop();
     sec_lba = 0xffffffffu;
     sec_dirty = 0;
     uint8_t *s = load(0);
     if (!s || s[510] != 0x55 || s[511] != 0xaa) return -1;
     int seen = 0;
     uint32_t lba = 0;
-    for (int i = 0; i < 4; i++) {
+    /* v1.57, nth 0 (a USB stick): the file system may begin at sector 0 -
+       a stick without a partition table ("superfloppy"); else its first
+       FAT32 / exFAT partition */
+    int whole = nth == 0 && (!memcmp(s + 3, "EXFAT   ", 8) || !memcmp(s + 82, "FAT32   ", 8));
+    if (nth == 0 && !whole) nth = 1;
+    for (int i = 0; i < 4 && !whole; i++) {
         const uint8_t *e = s + 446 + i * 16;
         if (e[4] == 0x0b || e[4] == 0x0c || e[4] == 0x07) {
             if (++seen == nth) { lba = le32(e + 8); break; }
         }
     }
-    if (!lba) return -2;
+    if (!lba && !whole) return -2;
     s = load(lba);
     if (!s || s[510] != 0x55 || s[511] != 0xaa) return -3;
     if (!memcmp(s + 3, "EXFAT   ", 8)) return mount_exfat(lba, s);
@@ -460,8 +497,10 @@ static int fat_read_at_nl(const bm_file_t *f, uint64_t off, void *buf, uint32_t 
     uint32_t cb = cbytes(), got = 0;
     uint8_t *out = buf;
     chain_t ch = chain_of_file(f);
-    uint32_t c = f->clus;
-    for (uint64_t i = off / cb; i && !is_eoc(c); i--) c = chain_next(&ch, c);
+    uint32_t to = (uint32_t)(off / cb), at = to;
+    uint32_t c = pos_find(f, &at);
+    for (; at < to && !is_eoc(c); at++) c = chain_next(&ch, c);
+    pos_keep(f, at, c);
     uint32_t o = (uint32_t)(off % cb);
     if (flush()) return -1;
     while (got < len && !is_eoc(c)) {
@@ -479,8 +518,9 @@ static int fat_read_at_nl(const bm_file_t *f, uint64_t off, void *buf, uint32_t 
             memcpy(out + got, s + so, n);
         }
         got += n; o += n;
-        if (o >= cb) { c = chain_next(&ch, c); o = 0; }
+        if (o >= cb) { c = chain_next(&ch, c); o = 0; at++; }
     }
+    pos_keep(f, at, c);
     return (int)got;
 }
 
@@ -1035,8 +1075,9 @@ static int write_range(bm_file_t *f, uint64_t off, const uint8_t *data, uint32_t
     /* a contiguous exFAT file that has to grow past its run becomes a chain */
     if (f->contig && off + len > (uint64_t)nclus_of(f->size) * cb && unrun(f)) return BM_FAT_E_IO;
     chain_t ch = chain_of_file(f);
-    uint32_t c = f->clus;
-    for (uint64_t i = off / cb; i; i--) {
+    uint32_t to = (uint32_t)(off / cb), at = to;
+    uint32_t c = pos_find(f, &at);
+    for (; at < to; at++) {
         c = f->contig ? chain_next(&ch, c) : next_or_grow(c);
         if (!c || is_eoc(c)) return BM_FAT_E_FULL;
     }
@@ -1064,9 +1105,10 @@ static int write_range(bm_file_t *f, uint64_t off, const uint8_t *data, uint32_t
         if (len && o >= cb) {
             c = f->contig ? chain_next(&ch, c) : next_or_grow(c);
             if (!c || is_eoc(c)) return BM_FAT_E_FULL;
-            o = 0;
+            o = 0; at++;
         }
     }
+    pos_keep(f, at, c);
     return 0;
 }
 
@@ -1216,6 +1258,40 @@ static int fat_rename_nl(const char *from, const char *todir, const char *name)
     return flush() ? BM_FAT_E_IO : 0;
 }
 
+/* v1.57: the volume's name - exFAT's label entry (0x83), FAT32's label
+   entry in the root (attribute 0x08), else the boot sector's. Latin-1. */
+static int fat_label_nl(char *out, int max)
+{
+    out[0] = 0;
+    if (!f_ok || max < 2) return -1;
+    chain_t rc = { f_root, 0, 0 };
+    int n = 0;
+    for (uint32_t c = f_root, k = 0; !is_eoc(c) && k < 4 && !n; c = chain_next(&rc, c), k++)
+        for (uint32_t si = 0; si < f_spc && !n; si++) {
+            uint8_t *d = load(clus_lba(c) + si);
+            if (!d) return -1;
+            for (int off = 0; off < 512 && !n; off += 32) {
+                const uint8_t *e = d + off;
+                if (e[0] == 0) { si = f_spc; k = 4; break; }
+                if (f_exfat && e[0] == 0x83) {
+                    int len = e[1] > 11 ? 11 : e[1];
+                    for (int i = 0; i < len && n < max - 1; i++) { uint16_t u = le16(e + 2 + 2 * i); out[n++] = u < 256 ? (char)u : '_'; }
+                } else if (!f_exfat && e[0] != 0xe5 && e[11] != 0x0f && (e[11] & 0x08)) {
+                    for (int i = 0; i < 11 && n < max - 1; i++) out[n++] = (char)e[i];
+                }
+            }
+        }
+    if (!n && !f_exfat) {                         /* the boot sector's label */
+        uint8_t *b = load(f_part);
+        if (b) for (int i = 0; i < 11 && n < max - 1; i++) out[n++] = (char)b[71 + i];
+    }
+    while (n && out[n - 1] == ' ') n--;
+    out[n] = 0;
+    if (n == 11 && !memcmp(out, "NO NAME    ", 11)) out[0] = 0;
+    if (!strcmp(out, "NO NAME")) out[0] = 0;
+    return 0;
+}
+
 /* ---- locked entry points ---------------------------------------------------
    Several cores use the card's FAT: core 0 at boot, the OSD (floppies,
    saving) and core 2 for the Amiga's folders. One at a time - the sector
@@ -1278,3 +1354,4 @@ int bm_fat_rename(const char *from, const char *todir, const char *name)
 { fat_lock(); int r = fat_rename_nl(from, todir, name); fat_unlock(); return r; }
 int bm_fat_space(uint64_t *total, uint64_t *freeb)
 { fat_lock(); int r = fat_space_nl(total, freeb); fat_unlock(); return r; }
+int bm_fat_label(char *out, int max) { fat_lock(); int r = fat_label_nl(out, max); fat_unlock(); return r; }

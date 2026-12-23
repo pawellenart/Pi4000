@@ -11,6 +11,7 @@ picture it describes is drawn into a file.
 import mmap, re, socket, struct, subprocess, sys, tempfile, time, zlib
 
 W, H, FB, HVS, KERNEL_VA = 1920, 1080, 0x3a000000, 0xa00000, 0xffffff8000000000
+RESETS = 10
 
 
 def png(name, w, h, rgb):
@@ -27,12 +28,15 @@ class Qemu:
         self.tmp = tmp
         self.err = open(tmp + '/err', 'w+')
         self.s, theirs = socket.socketpair()         # no file: a Windows drive has no socket files
+        self.g, gdb = socket.socketpair()
         self.p = subprocess.Popen(
             ['qemu-system-aarch64', '-M', 'raspi4b', '-kernel', kernel, '-initrd', initramfs, '-dtb', dtb,
              '-drive', f'if=sd,format=raw,file={card}', '-display', 'none', '-serial', 'null',
-             '-chardev', f'socket,id=mon,fd={theirs.fileno()}', '-mon', 'mon'],
-            stderr=self.err, pass_fds=[theirs.fileno()])
+             '-chardev', f'socket,id=mon,fd={theirs.fileno()}', '-mon', 'mon',
+             '-chardev', f'socket,id=gdb,fd={gdb.fileno()}', '-gdb', 'chardev:gdb'],
+            stderr=self.err, pass_fds=[theirs.fileno(), gdb.fileno()])
         theirs.close()
+        gdb.close()
         time.sleep(1)
         if self.p.poll() is not None:
             self.err.seek(0)
@@ -56,6 +60,29 @@ class Qemu:
         self.cmd(f'pmemsave {at:#x} {size:#x} "{name}"')
         f = open(name, 'rb')
         return mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+
+    def gdb(self, c):
+        """one command of the gdb protocol, the monitor cannot write to memory"""
+        self.g.sendall(b'$' + c.encode() + b'#%02x' % (sum(c.encode()) & 255))
+        r = b''
+        while not re.search(rb'\$([^#]*)#..', r):
+            x = self.g.recv(4096)
+            if not x:
+                sys.exit('QEMU ended early')
+            r += x
+        self.g.sendall(b'+')
+        return re.search(rb'\$([^#]*)#..', r)[1].decode()
+
+    def write32(self, at, v):
+        """at a kernel address; stops the machine for a moment"""
+        self.g.sendall(b'\x03')
+        self.g.settimeout(10)
+        while b'#' not in self.g.recv(4096):
+            pass
+        self.g.sendall(b'+')
+        ok = self.gdb(f'M{at:x},4:{v:08x}') == 'OK'
+        self.g.sendall(b'$c#63')
+        return ok
 
     def end(self):
         self.p.terminate()
@@ -112,9 +139,42 @@ def amiga_screen(m, name):
     return planes, len(colours)
 
 
-def kernel_log(m, elf):
+def symbol(elf, name):
     nm = subprocess.check_output(['aarch64-linux-gnu-nm', elf], text=True)
-    at = int(re.search(r'^(\w+) \w bm_klog_head$', nm, re.M)[1], 16) - KERNEL_VA
+    return int(re.search(rf'^(\w+) \w {name}$', nm, re.M)[1], 16)
+
+
+def kernel_word(m, elf, name):
+    """a variable of the moved kernel (big-endian)"""
+    at = symbol(elf, name) - KERNEL_VA
+    v = [struct.unpack_from('>I', m, b + at)[0] for b in range(0x4000000, len(m), 0x200000)
+         if m[b + 0x80038:b + 0x8003c] == b'ARMd']
+    return max(v)
+
+
+def resets(q, elf, n):
+    """the Amiga reset n times, as by the menu: the free memory (KB) after each start"""
+    free = []
+    at, pause = symbol(elf, 'frf_guest_reset_requests'), symbol(elf, 'frf_osd_cpu_pause')
+    for _ in range(n):
+        was = kernel_word(q.memory(0, 0x80000000), elf, 'rom_board_maps')
+        # the welcome window holds the Amiga: let it run, as closing the window does
+        if not q.write32(pause, 0) or not q.write32(at, 1):
+            return free
+        end = time.time() + 30
+        while time.time() < end:
+            time.sleep(1)
+            m = q.memory(0, 0x80000000)
+            if kernel_word(m, elf, 'rom_board_maps') > was:
+                free.append(kernel_word(m, elf, 'rom_board_free_kb'))
+                break
+        else:
+            return free
+    return free
+
+
+def kernel_log(m, elf):
+    at = symbol(elf, 'bm_klog_head') - KERNEL_VA
     log = ''
     for base in range(0x4000000, len(m), 0x200000):          # the kernel moves: the longest log is the last
         if m[base + 0x80038:base + 0x8003c] == b'ARMd':
@@ -143,9 +203,12 @@ def main():
             time.sleep(60)
             q.cmd('stop')
             m = q.memory(0, 0x80000000)
+            log = kernel_log(m, elf)
+            planes, colours = amiga_screen(m, out + '/pi500-amiga-qemu.png')
+            q.cmd('cont')                           # from here on m is no longer that moment
+            free = resets(q, elf, RESETS)
         finally:
             q.end()
-        log = kernel_log(m, elf)
         with open(out + '/pi500-amiga-qemu-log.txt', 'w') as f:
             f.write(log)
         # this line is there only with PI500_BOOT_TEXT; on the screen they pass too fast to be seen here
@@ -155,8 +218,10 @@ def main():
         check('[BM-CFG] 2 ROM(s) on the card' in log, 'settings and ROMs read from the card')
         check(all(f'Started CPU{n}' in log for n in (1, 2, 3)), 'all four cores run')
         check(not re.search('EXCEPTION|Exception with vector|Unhandled', log), 'no crash')
-        planes, colours = amiga_screen(m, out + '/pi500-amiga-qemu.png')
         check(planes > 0 and colours > 3, 'the final picture: pi500-amiga-qemu.png')
+        # each start once took 450 KB for good: after some, floppies could no longer be changed
+        print('  free memory after each reset, KB:', *free)
+        check(len(free) == RESETS and free[1] - free[-1] < 16, f'{RESETS} Amiga resets, no memory lost')
     print('FAILED' if failed else 'PASSED')
     sys.exit(bool(failed))
 

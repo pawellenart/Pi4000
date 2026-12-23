@@ -3,7 +3,7 @@
 Pi4000 gives the Amiga a network card: **`uaenet.device`, unit 0** – a
 SANA-II driver with the same name as WinUAE's. It goes out through the
 Pi's WLAN. Pi4000 is the router in between, like WinUAE's "slirp". On the
-Pi 500 WLAN is a beta, and the Amiga's network is not tested there yet
+Pi 500 WLAN works, but the Amiga's network is not tested there yet
 ([details](PI500.md#stage-5-wlan)).
 
 | | |
@@ -107,6 +107,27 @@ What the installer does:
 
 To undo: delete that block from `S:User-Startup` and
 `DEVS:NetInterfaces/uaenet`.
+
+## Waiting for the WLAN at the start: WaitNet (v1.54)
+
+The Amiga is at the Workbench after a few seconds; the Pi's WLAN needs 5 to
+15 seconds to connect. Whatever needs the network right at the start – an
+SMB share mounted in `S:User-Startup`, a time server – can come too early and
+fail. `WaitNet` waits until the WLAN is connected (30 seconds at most, and not
+at all when it already is). Copy it once from `amiga/hdd/tools/waitnet` to
+`C:`, then in `S:User-Startup`, after the network block and before the mount:
+
+```
+WaitNet
+If NOT WARN
+  ; ... mount the SMB share here ...
+EndIf
+```
+
+`WaitNet 60` waits up to 60 seconds. It returns 0 when the network is there,
+5 (WARN) when it did not come in time or the Pi's WLAN is off. With **Own
+address in the home network** the Amiga asks the router for its address only
+once the WLAN is up, which can take a few seconds more.
 
 ## By hand
 

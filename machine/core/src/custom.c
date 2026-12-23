@@ -443,6 +443,7 @@ static void INTENA_write(aga_t *a, uint16_t v)
     aga_update_ipl(a);
 }
 
+volatile uint32_t aga_coper_n[2];   /* 2W_Amiga */
 static void INTREQ_write(aga_t *a, uint16_t v)
 {
     if (!(v & 0x8000) && (v & INTF_BLIT)) {
@@ -452,6 +453,9 @@ static void INTREQ_write(aga_t *a, uint16_t v)
     }
     /* R147: do not mask bit 14 off. SET/CLR commands may now latch or
        acknowledge the level-6 INTEN request just like other sources. */
+    /* 2W_Amiga diagnostics: COPER requests, and those that found the last
+       one still unacknowledged (two raster splits, one interrupt) */
+    if ((v & 0x8010) == 0x8010) { aga_coper_n[0]++; if (a->intreq & 0x0010) aga_coper_n[1]++; }
     setclr(&a->intreq, v);
     /* A BLIT acknowledge clears whatever completions it finds, as on the
        hardware. Two attempts to protect a program that starts its next blit
@@ -1159,6 +1163,14 @@ void aga_set_framebuffers3(aga_t *a, uint32_t *f0, uint32_t *f1, uint32_t *f2)
 {
     a->fb[0] = f0; a->fb[1] = f1; a->fb[2] = f2;
     a->fb_count = 3; a->fb_cur = 0; a->fb_done = 0; a->fb_external = 1;
+}
+
+int aga_keep_render_page(aga_t *a)
+{
+    if (!a->fb_external || a->fb_count != 3 || a->weave_now || a->weave_done) return 0;
+    if (a->vpos >= a->vblank_end) return 0;      /* lines of this frame may be drawn already */
+    a->fb_cur = a->fb_done;
+    return 1;
 }
 
 /* Ask for frames to be skipped (drawn nothing, shown nothing new) while

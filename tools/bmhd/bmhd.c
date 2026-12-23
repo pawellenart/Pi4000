@@ -27,6 +27,7 @@ struct BMHDDev {
     struct SignalSemaphore sem;
     ULONG seq;
     struct BMUnit unit[BMHD_UNITS + 1];   /* + the CD drive (BMHD_CD_UNIT) */
+    struct BMUnit ctl;               /* v1.52: BMHD_CTL_UNIT, for C:CPUSpeed */
     char used[16][32];               /* DOS names mounted so far */
     int nused;
     ULONG mounted;
@@ -35,6 +36,11 @@ struct BMHDDev {
     struct Interrupt cd_vbl;         /* looks for a disc change every frame */
     ULONG cd_vbl_on, cd_seen, cd_ua, cd_nlog;
     UBYTE sense[18];                 /* for REQUEST SENSE */
+    /* v1.51: log.txt, per hard disk unit: refused commands, SCSI commands */
+    UBYTE hd_nerr[BMHD_UNITS], hd_nscsi[BMHD_UNITS];
+    /* the hard disks' own task: see hd_task() */
+    struct MsgPort hd_port;
+    struct Task hd_tc;
 };
 
 /* RTF_AUTOINIT table, the RomTag (stubs.S) points here. The device lives in
@@ -303,6 +309,25 @@ static void load_filesystems(struct BMHDDev *d, ULONG u, ULONG fshd, UBYTE *blk)
     }
 }
 
+/* v1.51, log.txt: one line per partition of an RDB - where it lies, its
+   type and flags, and a warning if it ends after the end of the file. A
+   file system that cannot read a partition's last block reports "no disk"
+   (issue #23); this line shows why. */
+static void part_log(const char *nm, ULONG flags, const ULONG *env, ULONG blocks)
+{
+    ULONG bsize = env[1] * 4, spb = env[4] ? env[4] : 1;
+    ULONG per = bsize >= 512 ? bsize / 512 : 1;         /* 512-byte sectors per block */
+    ULONG cyl = env[3] * env[5] * spb * per;             /* sectors per cylinder */
+    ULONG first = env[9] * cyl, end = (env[10] + 1) * cyl;   /* end: the first sector after it */
+    dbg("[BMHD]   partition "); dbg(nm); dbg(" type "); dbg_hex(env[16]);
+    dbg(" sectors "); dbg_hex(first); dbg("-"); dbg_hex(end ? end - 1 : 0);
+    dbg(" block "); dbg_hex(bsize); dbg(" flags "); dbg_hex(flags);
+    dbg(" interleave "); dbg_hex(env[8]); dbg(" maxtransfer "); dbg_hex(env[13]);
+    dbg(" mask "); dbg_hex(env[14]); dbg(" bootpri "); dbg_hex(env[15]); dbg("\n");
+    if (!cyl || end > blocks || end < first)
+        dbg("[BMHD]   ! this partition ends after the end of the file\n");
+}
+
 static void mount_unit(struct BMHDDev *d, struct Library *eb, APTR cd, ULONG u, UBYTE *blk)
 {
     volatile struct bmhd_unit *ui = &d->mb->unit_info[u];
@@ -314,6 +339,10 @@ static void mount_unit(struct BMHDDev *d, struct Library *eb, APTR cd, ULONG u, 
         if (l[0] != ID_RDSK) continue;
         ULONG part = l[7];                    /* rdb_PartitionList */
         ULONG fshd = l[8];                    /* rdb_FileSysHeaderList */
+        /* v1.51, log.txt: the RDB's own idea of the disk */
+        dbg("[BMHD] unit "); dbg_hex(u); dbg(": RDB at block "); dbg_hex(b);
+        dbg(", cylinders "); dbg_hex(l[16]); dbg(" sectors "); dbg_hex(l[17]); dbg(" heads "); dbg_hex(l[18]);
+        dbg(", file blocks "); dbg_hex(blocks); dbg("\n");
         if (fshd != 0xffffffffu && fshd < blocks) {
             load_filesystems(d, u, fshd, blk);
             if (xfer(d, u, b, 1, blk, 0)) return;
@@ -331,6 +360,7 @@ static void mount_unit(struct BMHDDev *d, struct Library *eb, APTR cd, ULONG u, 
             nm[len] = 0;
             ULONG env[20];
             for (int k = 0; k < 20; k++) env[k] = l[32 + k];
+            part_log(nm, flags, env, blocks);
             if (!(flags & 2))                 /* PBFF_NOMOUNT */
                 mount(d, eb, cd, u, nm, env, (LONG)env[15], flags & 1);
             part = next;
@@ -422,7 +452,21 @@ struct FS {
     struct DosListV *vol, *newvol; ULONG rootkey, rootdays, rootmins, ntrace;
     struct FileLock *locks;          /* every lock we gave out (chained by fl_Link) */
     struct bmhd_fsinfo fi;
+    /* v1.57, USB0: a medium that comes and goes */
+    int usb, have, announced, tried;
+    ULONG mgen, tried_gen;
+    struct DosListV *stale;          /* the last stick's volume, while locks on it remain */
+    UBYTE *tmem;                     /* timer: port (64) + request (40) */
+    LONG tsig; int tok, tarmed;
 };
+#define ID_NO_DISK_PRESENT (-1)
+#define ERR_NO_DISK 226
+#define LVO_RemDosEntry  (-672)
+#define LVO_FreeDosEntry (-702)
+static volatile struct bmhd_unit *fs_ui(struct FS *fs)
+{
+    return fs->usb ? &fs->d->mb->usb.ui : &fs->d->mb->unit_info[fs->unit];
+}
 
 /* one request on the page with the fsinfo / data coming back;
    in: inlen bytes to put on the page first (writes, two names) */
@@ -442,7 +486,8 @@ static LONG fs_call_in(struct FS *fs, ULONG cmd, ULONG lba, ULONG count, ULONG a
         m->data[i] = 0;
     }
     if (in && inlen) CopyMem((APTR)in, (void *)m->data, inlen);
-    m->cmd = cmd; m->unit = fs->unit; m->lba = lba; m->count = count; m->arg = arg;
+    m->cmd = cmd; m->lba = lba; m->count = count; m->arg = arg;
+    m->unit = fs->usb ? (BMHD_USB_UNIT | (fs->mgen << 8)) : fs->unit;   /* v1.57: USB0: names its mount */
     m->seq = ++d->seq;
     m->state = BMHD_REQ;
     for (;;) {
@@ -528,10 +573,16 @@ static void fill_fib(struct FS *fs, UBYTE *fib, ULONG diskkey)
 static void info_fill(struct FS *fs, struct InfoData *id)
 {
     ULONG sp[2] = { 0, 0 };
-    LONG r = fs_call_in(fs, BMHD_FS_INFO, 0, 0, 0, 0, 0, 0, sp, sizeof sp);
     memset(id, 0, sizeof *id);
     id->id_UnitNumber = (LONG)fs->unit;
-    id->id_DiskState = fs->d->mb->unit_info[fs->unit].readonly ? 80 : 82;   /* ID_WRITE_PROTECTED / ID_VALIDATED */
+    if (fs->usb && !fs->have) {                  /* v1.57: USB0: without a stick */
+        id->id_DiskState = 80;
+        id->id_BytesPerBlock = 512;
+        id->id_DiskType = ID_NO_DISK_PRESENT;
+        return;
+    }
+    LONG r = fs_call_in(fs, BMHD_FS_INFO, 0, 0, 0, 0, 0, 0, sp, sizeof sp);
+    id->id_DiskState = fs_ui(fs)->readonly ? 80 : 82;   /* ID_WRITE_PROTECTED / ID_VALIDATED */
     id->id_NumBlocks = 8000000;                  /* the card's numbers, or about 4 GB half free */
     id->id_NumBlocksUsed = 4000000;
     if (r >= 0 && sp[0]) { id->id_NumBlocks = (LONG)sp[0]; id->id_NumBlocksUsed = (LONG)(sp[0] - sp[1]); }
@@ -579,10 +630,10 @@ static void fs_dos(struct FS *fs)
         dbg("[BMHD] Ordner-Treiber: dos.library da\n");
     }
     if (fs->vol) return;
-    struct BMHDDev *d = fs->d;
+    if (fs->usb && !fs->have) return;           /* v1.57: USB0: no stick mounted */
     if (!fs->newvol) {
         dbg("[BMHD] Ordner-Treiber: Datentraeger anlegen\n");
-        fs->newvol = (struct DosListV *)DOS3(fs->dos, LVO_MakeDosEntry, d->mb->unit_info[fs->unit].volname, 2, 0);
+        fs->newvol = (struct DosListV *)DOS3(fs->dos, LVO_MakeDosEntry, fs_ui(fs)->volname, 2, 0);
         dbg("[BMHD] Ordner-Treiber: MakeDosEntry "); dbg_hex((ULONG)fs->newvol); dbg("\n");
         if (!fs->newvol) return;
         fs->newvol->dol_Task = fs->port;
@@ -601,6 +652,132 @@ static void fs_dos(struct FS *fs)
     dbg("[BMHD] Ordner-Treiber "); dbg_char((char)('0' + fs->unit)); dbg(": Datentraeger angemeldet\n");
 }
 
+/* ---- v1.57: USB0:, the USB stick ------------------------------------------
+   The drive is always there; the stick's volume comes when the kernel says
+   it is mounted (F11 menu, or by itself when plugged in) and goes when it
+   is ejected or pulled. A volume with locks still on it stays in DOS's list
+   without a handler (as a floppy's does) until the last lock goes. The
+   Workbench hears of both through input events, as from trackdisk. */
+static void usb_input(UBYTE cls)
+{
+    LONG sig = AllocSignal(-1);
+    if (sig < 0) return;
+    UBYTE *m = AllocMem(64 + 64 + 32, MEMF_PUBLIC | MEMF_CLEAR);
+    if (m) {
+        UBYTE *port = m, *io = m + 64, *ie = m + 128;
+        port[8] = 4;                                          /* NT_MSGPORT */
+        port[15] = (UBYTE)sig;                                /* mp_SigBit, mp_Flags PA_SIGNAL */
+        *(APTR *)(port + 16) = FindTask(0);
+        *(APTR *)(port + 20) = port + 24;                     /* an empty mp_MsgList */
+        *(APTR *)(port + 28) = port + 20;
+        port[32] = 5;
+        io[8] = 5;                                            /* NT_MESSAGE */
+        *(APTR *)(io + 14) = port;                            /* mn_ReplyPort */
+        *(UWORD *)(io + 18) = 48;
+        if (OpenDevice("input.device", 0, io, 0) == 0) {
+            ie[4] = cls;                                      /* ie_Class */
+            *(UWORD *)(io + 28) = 11;                         /* IND_WRITEEVENT */
+            *(ULONG *)(io + 36) = 22;                         /* sizeof(struct InputEvent) */
+            *(APTR *)(io + 40) = ie;
+            DoIO(io);
+            CloseDevice(io);
+        }
+        FreeMem(m, 64 + 64 + 32);
+    }
+    FreeSignal(sig);
+}
+static int locks_on(struct FS *fs, struct DosListV *v)
+{
+    for (struct FileLock *l = fs->locks; l; l = BADDR(l->fl_Link))
+        if (BADDR(l->fl_Volume) == v) return 1;
+    return 0;
+}
+/* out of DOS's list and freed; 0 = not now (the list is busy) */
+static int vol_free(struct FS *fs, struct DosListV *v, int listed)
+{
+    if (listed) {
+        if (!DOS3(fs->dos, LVO_AttemptLockDosList, 8 | 2, 0, 0)) return 0;
+        DOS3(fs->dos, LVO_RemDosEntry, v, 0, 0);
+        DOS3(fs->dos, LVO_UnLockDosList, 8 | 2, 0, 0);
+    }
+    DOS3(fs->dos, LVO_FreeDosEntry, v, 0, 0);
+    return 1;
+}
+static void usb_gone(struct FS *fs)
+{
+    struct DosListV *v = fs->vol ? fs->vol : fs->newvol;
+    int listed = fs->vol != 0;
+    fs->have = 0; fs->vol = fs->newvol = 0;
+    if (v) {
+        v->dol_Task = 0;                                      /* no handler: "please insert" */
+        if (!locks_on(fs, v) && vol_free(fs, v, listed)) v = 0;
+        if (v && listed) {
+            if (fs->stale && !locks_on(fs, fs->stale) && vol_free(fs, fs->stale, 1)) fs->stale = 0;
+            if (!fs->stale) fs->stale = v;                    /* (a third one would only stay listed) */
+        }
+    }
+    if (fs->announced) { fs->announced = 0; usb_input(0x0F); }   /* IECLASS_DISKREMOVED */
+    dbg("[BMHD] USB0: Stick weg\n");
+}
+static void usb_poll(struct FS *fs)
+{
+    volatile struct bmhd_usb *u = &fs->d->mb->usb;
+    ULONG mnt = u->mounted, g = u->mgen;
+    if (fs->have && (!mnt || g != fs->mgen)) usb_gone(fs);
+    if (!fs->have && mnt && fs->dos && !(fs->tried && fs->tried_gen == g)) {
+        fs->mgen = g;
+        fs->tried = 1; fs->tried_gen = g;
+        LONG rk = fs_call(fs, BMHD_FS_LOOKUP, 0, 0, 0, "", &fs->fi, sizeof fs->fi);
+        if (rk > 0) {
+            fs->rootkey = (ULONG)rk;
+            fs->rootdays = fs->fi.days; fs->rootmins = fs->fi.mins;
+            fs->have = 1;
+            dbg("[BMHD] USB0: Stick da\n");
+        }
+    }
+    if (fs->have) fs_dos(fs);
+    if (fs->vol && !fs->announced) { fs->announced = 1; usb_input(0x10); }   /* IECLASS_DISKINSERTED */
+    if (fs->stale && !locks_on(fs, fs->stale) && vol_free(fs, fs->stale, 1)) fs->stale = 0;
+}
+/* wait for a packet, at most half a second */
+static void usb_wait(struct FS *fs)
+{
+    struct List *ml = (struct List *)((UBYTE *)fs->port + 20);     /* mp_MsgList */
+    if (!fs->dos) fs_dos(fs);
+    usb_poll(fs);
+    if (ml->lh_Head->ln_Succ) return;
+    if (!fs->tok) { WaitPort(fs->port); return; }
+    UBYTE *treq = fs->tmem + 64;
+    if (!fs->tarmed) {
+        *(UWORD *)(treq + 28) = 9;                            /* TR_ADDREQUEST */
+        *(ULONG *)(treq + 32) = 0;
+        *(ULONG *)(treq + 36) = 500000;
+        SendIO(treq);
+        fs->tarmed = 1;
+    }
+    ULONG psig = 1u << ((UBYTE *)fs->port)[15];
+    Wait(psig | (1u << fs->tsig));
+    if (CheckIO(treq)) { WaitIO(treq); fs->tarmed = 0; }
+}
+static void usb_timer(struct FS *fs)
+{
+    fs->tsig = AllocSignal(-1);
+    fs->tmem = AllocMem(64 + 40, MEMF_PUBLIC | MEMF_CLEAR);
+    if (fs->tsig < 0 || !fs->tmem) return;
+    UBYTE *port = fs->tmem, *io = fs->tmem + 64;
+    port[8] = 4; port[15] = (UBYTE)fs->tsig;
+    *(APTR *)(port + 16) = FindTask(0);
+    *(APTR *)(port + 20) = port + 24; *(APTR *)(port + 28) = port + 20; port[32] = 5;
+    io[8] = 5; *(APTR *)(io + 14) = port; *(UWORD *)(io + 18) = 40;
+    fs->tok = OpenDevice("timer.device", 1, io, 0) == 0;      /* UNIT_VBLANK */
+}
+/* packets that make sense without a stick */
+static int usb_nodisk_ok(LONG t)
+{
+    return t == 15 || t == 1007 || t == 25 || t == 26 || t == 1027 || t == 7 || t == 5 ||
+           t == 27 || t == 31 || t == 4097 || t == 4098 || t == 82 || t == 1008;
+}
+
 void fs_main(struct BMHDDev *d, ULONG unit)
 {
     struct FS fsv, *fs = &fsv;
@@ -616,6 +793,14 @@ void fs_main(struct BMHDDev *d, ULONG unit)
     pk = (struct DosPacket *)msg->mn_Node.ln_Name;
     dbg("[BMHD] Ordner-Treiber: Startpaket\n");
     struct DeviceNode *dn = BADDR(pk->dp_Arg3);
+    fs->usb = unit == BMHD_USB_UNIT;
+    if (fs->usb) {                               /* v1.57: no stick needed to start */
+        dn->dn_Task = fs->port;
+        reply_pkt(fs, pk, DOSTRUE, 0);
+        usb_timer(fs);
+        dbg("[BMHD] USB0: Treiber laeuft\n");
+        fs_dos(fs);
+    } else {
     LONG rk = fs_call(fs, BMHD_FS_LOOKUP, 0, 0, 0, "", &fs->fi, sizeof fs->fi);
     if (rk <= 0) {
         dbg("[BMHD] Ordner-Treiber: Wurzel fehlt\n");
@@ -630,6 +815,7 @@ void fs_main(struct BMHDDev *d, ULONG unit)
     /* v0.86: a drive that is not booted from starts once DOS runs, and may
        hear nothing until someone opens it - so it makes its volume now */
     if (d->mb->unit_info[unit].bootpri < 0) fs_dos(fs);
+    }
     /* the volume only once the first packet comes: while DOS is still
        starting up, MakeDosEntry/AddDosEntry from here broke the boot
        (alert 0100000F, then a reset) */
@@ -638,7 +824,8 @@ void fs_main(struct BMHDDev *d, ULONG unit)
     for (;;) {
         /* no volume yet (v0.86): once DOS is there it is tried every 0.1 s,
            whether packets come or not */
-        if (!fs->vol && fs->dos && fs->newvol) {
+        if (fs->usb) usb_wait(fs);                   /* v1.57: and the stick coming or going */
+        else if (!fs->vol && fs->dos && fs->newvol) {
             fs_dos(fs);
             struct List *ml = (struct List *)((UBYTE *)fs->port + 20);     /* mp_MsgList */
             if (!fs->vol && !ml->lh_Head->ln_Succ) {
@@ -655,6 +842,10 @@ void fs_main(struct BMHDDev *d, ULONG unit)
                 npk++;
                 dbg("[BMHD] Einheit "); dbg_char((char)('0' + unit)); dbg(" Paket "); dbg_hex((ULONG)pk->dp_Type); dbg("\n");
             }
+            if (fs->usb && !fs->have && !usb_nodisk_ok(pk->dp_Type)) {   /* v1.57: no stick in USB0: */
+                reply_pkt(fs, pk, pk->dp_Type == 82 || pk->dp_Type == 87 ? -1 : 0, ERR_NO_DISK);
+                continue;
+            }
             switch (pk->dp_Type) {
             case 8: {                                         /* LOCATE_OBJECT */
                 char nm[256];
@@ -666,6 +857,7 @@ void fs_main(struct BMHDDev *d, ULONG unit)
             }
             case 15:                                          /* FREE_LOCK */
                 if (pk->dp_Arg1) free_lock(fs, BADDR(pk->dp_Arg1));
+                if (fs->stale && !locks_on(fs, fs->stale) && vol_free(fs, fs->stale, 1)) fs->stale = 0;   /* v1.57 */
                 r1 = DOSTRUE;
                 break;
             case 19:                                          /* COPY_DIR */
@@ -830,7 +1022,7 @@ void fs_main(struct BMHDDev *d, ULONG unit)
                 break;
             }
             case 21: case 28: case 34:                        /* SET_PROTECT SET_COMMENT SET_DATE: FAT keeps none */
-                if (fs->d->mb->unit_info[fs->unit].readonly) r2 = ERR_WRITE_PROT;
+                if (fs_ui(fs)->readonly) r2 = ERR_WRITE_PROT;
                 else r1 = DOSTRUE;
                 break;
             case 1001:                                        /* SET_OWNER */
@@ -906,6 +1098,36 @@ static void mount_folder(struct BMHDDev *d, struct Library *eb, APTR cd, ULONG u
     AddBootNode(eb, ui->bootpri, ADNF_STARTPROC, dn, ui->bootpri <= -128 ? 0 : cd);
     d->mounted++;
     dbg("[BMHD] folder drive "); dbg(dname); dbg(ui->bootpri <= -128 ? " (not bootable)\n" : "\n");
+}
+
+/* v1.57: USB0:, the USB stick - always there on a Pi with the drive, a
+   stick or not; never booted from */
+static void mount_usb(struct BMHDDev *d, struct Library *eb)
+{
+    if (!d->mb->usb.present) return;
+    if (name_used(d->used, d->nused, "USB0")) { dbg("[BMHD] USB0: the name is taken\n"); return; }
+    ULONG env[20];
+    memset(env, 0, sizeof env);
+    env[0] = 19; env[1] = 128; env[3] = 1; env[4] = 1; env[5] = 1; env[10] = 1;
+    env[11] = 5; env[12] = MEMF_PUBLIC; env[13] = 0x7fffffff; env[14] = 0x7ffffffe;
+    env[15] = (ULONG)-128; env[16] = 0x444F5300; env[19] = 0;
+    char *dname = AllocMem(8, MEMF_PUBLIC | MEMF_CLEAR);
+    ULONG *pp = AllocMem(4 * 24, MEMF_PUBLIC | MEMF_CLEAR);
+    if (!dname || !pp) return;
+    dname[0] = 'U'; dname[1] = 'S'; dname[2] = 'B'; dname[3] = '0';
+    pp[0] = (ULONG)dname; pp[1] = (ULONG)NAME; pp[2] = BMHD_USB_UNIT; pp[3] = 0;
+    for (int k = 0; k < 20; k++) pp[4 + k] = env[k];
+    struct DeviceNode *dn = MakeDosNode(eb, pp);
+    if (!dn) return;
+    dn->dn_SegList = handler_seg(d, BMHD_USB_UNIT);
+    dn->dn_GlobalVec = (BPTR)-1;
+    dn->dn_StackSize = 8192;
+    dn->dn_Priority = 10;
+    if (!dn->dn_SegList) return;
+    AddBootNode(eb, -128, ADNF_STARTPROC, dn, 0);
+    if (d->nused < 16) { d->used[d->nused][0] = 'U'; d->used[d->nused][1] = 'S'; d->used[d->nused][2] = 'B'; d->used[d->nused][3] = '0'; d->used[d->nused][4] = 0; d->nused++; }
+    d->mounted++;
+    dbg("[BMHD] USB0 mounted (USB stick drive)\n");
 }
 
 /* v1.47: CD0 without anything on the Amiga's disks (F11 Drives "CD0
@@ -986,6 +1208,7 @@ static APTR boot_board(struct Library *eb)
 void rtg_install(volatile struct bmhd_shared *m);
 void net_install(volatile struct bmhd_shared *m);
 
+static void hd_start(struct BMHDDev *d);
 struct BMHDDev *dev_init(struct BMHDDev *d, BPTR seg)
 {
     d->seg = seg;
@@ -997,6 +1220,7 @@ struct BMHDDev *dev_init(struct BMHDDev *d, BPTR seg)
     d->lib.lib_IdString = IDSTR;
     InitSemaphore(&d->sem);
     for (int i = 0; i <= (int)BMHD_UNITS; i++) { d->unit[i].dev = d; d->unit[i].num = (ULONG)i; }
+    d->ctl.dev = d; d->ctl.num = BMHD_CTL_UNIT;
     d->cd_ints.lh_Head = (struct Node *)&d->cd_ints.lh_Tail;
     d->cd_ints.lh_Tail = 0;
     d->cd_ints.lh_TailPred = (struct Node *)&d->cd_ints.lh_Head;
@@ -1015,7 +1239,7 @@ struct BMHDDev *dev_init(struct BMHDDev *d, BPTR seg)
     net_install(d->mb);              /* v1.43: uaenet.device (net.c) */
     ULONG n = d->mb->units;
     dbg("[BMHD] page at "); dbg_hex(page); dbg(", units "); dbg_hex(n); dbg("\n");
-    if (!n && !(d->mb->reserved[0] & BMHD_OPT_CD0)) { d->mb->reserved[1] = 0x8000u; return d; }
+    if (!n && !(d->mb->reserved[0] & BMHD_OPT_CD0) && !d->mb->usb.present) { d->mb->reserved[1] = 0x8000u; return d; }
     struct Library *eb = OpenLibrary("expansion.library", 36);
     UBYTE *blk = AllocMem(512, MEMF_PUBLIC);
     if (eb && blk) {
@@ -1024,12 +1248,15 @@ struct BMHDDev *dev_init(struct BMHDDev *d, BPTR seg)
         /* v1.33: hard disks (with all their partitions) first, then the
            folders - so a folder gives way to a partition of the same name */
         for (ULONG u = 0; u < n && u < BMHD_UNITS; u++)
-            if (d->mb->unit_info[u].present && !(d->mb->unit_info[u].flags & BMHD_UF_FOLDER))
+            if (d->mb->unit_info[u].present && !(d->mb->unit_info[u].flags & BMHD_UF_FOLDER)) {
+                if (!d->hd_port.mp_SigTask) hd_start(d);
                 mount_unit(d, eb, cd, u, blk);
+            }
         for (ULONG u = 0; u < n && u < BMHD_UNITS; u++)
             if (d->mb->unit_info[u].present && (d->mb->unit_info[u].flags & BMHD_UF_FOLDER))
                 mount_folder(d, eb, cd, u);
         mount_cd(d, eb);                               /* v1.47: after the drives' names */
+        mount_usb(d, eb);                              /* v1.57: USB0:, the USB stick */
     }
     if (blk) FreeMem(blk, 512);
     if (eb) CloseLibrary(eb);
@@ -1044,6 +1271,13 @@ LONG dev_open(struct BMHDDev *d, struct IOStdReq *io, ULONG unit, ULONG flags)
        asks TD_CHANGESTATE before it boots from it - a failed open meant
        "no disk" and AROS never started from a folder drive. Block commands
        on a folder unit are refused in dev_beginio. */
+    if (d->mb && unit == BMHD_CTL_UNIT) {  /* v1.52: no drive - Pi4000's settings (C:CPUSpeed) */
+        io->io_Unit = &d->ctl;
+        io->io_Error = 0;
+        d->lib.lib_OpenCnt++;
+        d->lib.lib_Flags &= ~LIBF_DELEXP;
+        return 0;
+    }
     if (d->mb && unit == BMHD_CD_UNIT) {   /* v1.42: the CD drive is always there, a disc or not */
         dbg("[BMHD] CD0: OpenDevice unit 4\n");
         io->io_Unit = &d->unit[unit];
@@ -1347,7 +1581,7 @@ static const UWORD cd_cmds[] = {
     NSCMD_DEVICEQUERY, NSCMD_TD_READ64, NSCMD_TD_SEEK64, 0
 };
 
-static void cd_beginio(struct BMHDDev *d, struct IOStdReq *io)
+static __attribute__((noinline)) void cd_beginio(struct BMHDDev *d, struct IOStdReq *io)
 {
     volatile struct bmhd_cd *c = &d->mb->cd;
     LONG err = 0;
@@ -1445,26 +1679,196 @@ static void cd_beginio(struct BMHDDev *d, struct IOStdReq *io)
     if (!(io->io_Flags & IOF_QUICK)) ReplyMsg(io);
 }
 
+/* ---- v1.51: SCSI commands for the hard disks (HD_SCSICMD) ----------------
+   A real A4000 with a SCSI controller (A4091, A3000) answers them, and so
+   does WinUAE. PFS3 with the DosType PDS\3 reads through them ("direct
+   SCSI"); a partition set to force it reads in no other way, and without
+   them its volume said "No disk present" (issue #23). The disk is the HDF:
+   512-byte sectors, the geometry the unit has. */
+static const char hd_vendor[] = "PI4000  HARDFILE        1.51";
+
+static LONG hd_scsi(struct BMHDDev *d, struct IOStdReq *io, ULONG u, volatile struct bmhd_unit *ui)
+{
+    struct SCSICmd *sc = io->io_Data;
+    if (!sc || io->io_Length < sizeof *sc || !sc->scsi_Command) return IOERR_BADLENGTH;
+    const UBYTE *cdb = sc->scsi_Command;
+    UBYTE *b = (UBYTE *)sc->scsi_Data;
+    ULONG max = b ? sc->scsi_Length : 0, act = 0, key = 0, asc = 0;
+    UBYTE op = cdb[0];
+    ULONG blocks = ui->blocks;
+    ULONG secs = ui->sectors ? ui->sectors : 32, heads = ui->surfaces ? ui->surfaces : 1;
+    sc->scsi_Actual = 0;
+    sc->scsi_CmdActual = sc->scsi_CmdLength;
+    sc->scsi_Status = 0;
+    sc->scsi_SenseActual = 0;
+    io->io_Actual = sizeof *sc;
+    switch (op) {
+    case 0x00:                                           /* TEST UNIT READY */
+    case 0x1b: case 0x35: case 0x91: case 0x2f: case 0x0b: case 0x2b: case 0x1e:
+        break;                                           /* start/stop, sync cache, verify, seek, lock */
+    case 0x03: {                                         /* REQUEST SENSE */
+        ULONG n = cdb[4] < 18 ? cdb[4] : 18;
+        for (ULONG i = 0; i < 18; i++) put(b, max, i, d->sense[i]);
+        act = n;
+        memset(d->sense, 0, sizeof d->sense);
+        d->sense[0] = 0x70; d->sense[7] = 10;
+        break;
+    }
+    case 0x12: {                                         /* INQUIRY: a fixed disk */
+        if (cdb[1] & 1) { key = 5; asc = 0x24; break; }
+        put(b, max, 0, 0x00); put(b, max, 1, 0x00); put(b, max, 2, 0x02); put(b, max, 3, 0x02);
+        put(b, max, 4, 31); put(b, max, 5, 0); put(b, max, 6, 0); put(b, max, 7, 0);
+        for (int i = 0; i < 28; i++) put(b, max, 8 + i, (UBYTE)hd_vendor[i]);
+        act = cdb[4] < 36 ? cdb[4] : 36;
+        break;
+    }
+    case 0x25:                                           /* READ CAPACITY (10) */
+        put32(b, max, 0, blocks ? blocks - 1 : 0);
+        put32(b, max, 4, 512);
+        act = 8;
+        break;
+    case 0x9e:                                           /* READ CAPACITY (16) */
+        if ((cdb[1] & 0x1f) != 0x10) { key = 5; asc = 0x20; break; }
+        for (ULONG i = 0; i < 32; i++) put(b, max, i, 0);
+        put32(b, max, 4, blocks ? blocks - 1 : 0);
+        put32(b, max, 8, 512);
+        act = 32;
+        break;
+    case 0x1a: case 0x5a: {                              /* MODE SENSE (6), (10) */
+        int ten = op == 0x5a;
+        ULONG pc = cdb[2] & 0x3f, hl = ten ? 8 : 4, bd = (cdb[1] & 8) ? 0 : 8;
+        if (pc != 0 && pc != 0x03 && pc != 0x04 && pc != 0x3f) { key = 5; asc = 0x24; break; }
+        ULONG i = hl, cyls = blocks / (secs * heads);
+        if (bd) {
+            put32(b, max, i, blocks > 0xffffff ? 0xffffff : blocks); put(b, max, i, 0);
+            put32(b, max, i + 4, 512);
+            i += 8;
+        }
+        if (pc == 0x03 || pc == 0x3f) {                  /* format device: sectors per track */
+            put(b, max, i, 0x03); put(b, max, i + 1, 22);
+            for (int k = 2; k < 24; k++) put(b, max, i + k, 0);
+            put(b, max, i + 10, secs >> 8); put(b, max, i + 11, secs);
+            put(b, max, i + 12, 2); put(b, max, i + 13, 0);   /* 512 bytes a sector */
+            put(b, max, i + 20, 0x40);                    /* hard sectored */
+            i += 24;
+        }
+        if (pc == 0x04 || pc == 0x3f) {                  /* rigid disk geometry */
+            put(b, max, i, 0x04); put(b, max, i + 1, 22);
+            for (int k = 2; k < 24; k++) put(b, max, i + k, 0);
+            put(b, max, i + 2, cyls >> 16); put(b, max, i + 3, cyls >> 8); put(b, max, i + 4, cyls);
+            put(b, max, i + 5, heads);
+            i += 24;
+        }
+        if (ten) { put(b, max, 0, (i - 2) >> 8); put(b, max, 1, i - 2); for (int k = 2; k < 6; k++) put(b, max, k, 0);
+                   put(b, max, 6, 0); put(b, max, 7, bd); }
+        else { put(b, max, 0, i - 1); put(b, max, 1, 0); put(b, max, 2, ui->readonly ? 0x80 : 0); put(b, max, 3, bd); }
+        if (ten) put(b, max, 3, ui->readonly ? 0x80 : 0);
+        ULONG al = ten ? ((ULONG)cdb[7] << 8 | cdb[8]) : cdb[4];
+        act = i < al ? i : al;
+        break;
+    }
+    case 0x15: case 0x55:                                /* MODE SELECT - taken */
+        act = max;
+        break;
+    case 0x08: case 0x28: case 0x88:                     /* READ (6), (10), (16) */
+    case 0x0a: case 0x2a: case 0x8a: {                   /* WRITE (6), (10), (16) */
+        int wr = op == 0x0a || op == 0x2a || op == 0x8a;
+        ULONG lba, n;
+        if (op == 0x08 || op == 0x0a) {
+            lba = ((ULONG)(cdb[1] & 0x1f) << 16) | ((ULONG)cdb[2] << 8) | cdb[3];
+            n = cdb[4] ? cdb[4] : 256;
+        } else if (op == 0x28 || op == 0x2a) {
+            lba = ((ULONG)cdb[2] << 24) | ((ULONG)cdb[3] << 16) | ((ULONG)cdb[4] << 8) | cdb[5];
+            n = (ULONG)cdb[7] << 8 | cdb[8];
+        } else {
+            if (cdb[2] | cdb[3] | cdb[4] | cdb[5]) { key = 5; asc = 0x21; break; }   /* over 2 TB */
+            lba = ((ULONG)cdb[6] << 24) | ((ULONG)cdb[7] << 16) | ((ULONG)cdb[8] << 8) | cdb[9];
+            n = ((ULONG)cdb[10] << 24) | ((ULONG)cdb[11] << 16) | ((ULONG)cdb[12] << 8) | cdb[13];
+        }
+        if (lba > blocks || n > blocks - lba) { key = 5; asc = 0x21; break; }   /* LBA out of range */
+        if (n > max / 512) { key = 5; asc = 0x24; break; }                       /* no room for it */
+        if (wr && ui->readonly) { key = 7; asc = 0x27; break; }                  /* write protected */
+        if (n && xfer(d, u, lba, n, b, wr)) { key = 3; asc = wr ? 0x0c : 0x11; break; }
+        act = n * 512;
+        break;
+    }
+    default:
+        key = 5; asc = 0x20;                             /* invalid command */
+        break;
+    }
+    if (act > max) act = max;
+    sc->scsi_Actual = act;
+    if (key || d->hd_nscsi[u] < 12) {                    /* log.txt: the first ones, and every refusal */
+        if (d->hd_nscsi[u] < 40) {
+            d->hd_nscsi[u]++;
+            dbg("[BMHD] unit "); dbg_hex(u); dbg(" SCSI "); dbg_hex(op); dbg(" len "); dbg_hex(max);
+            dbg(key ? " -> sense " : " -> ok "); dbg_hex(key << 16 | asc); dbg("\n");
+        }
+    }
+    if (!key) return 0;
+    memset(d->sense, 0, sizeof d->sense);
+    d->sense[0] = 0x70; d->sense[2] = (UBYTE)key; d->sense[7] = 10; d->sense[12] = (UBYTE)asc;
+    sc->scsi_Status = 2;                                 /* CHECK CONDITION */
+    if ((sc->scsi_Flags & SCSIF_AUTOSENSE) && sc->scsi_SenseData) {
+        ULONG n = sc->scsi_SenseLength < 18 ? sc->scsi_SenseLength : 18;
+        CopyMem(d->sense, sc->scsi_SenseData, n);
+        sc->scsi_SenseActual = (UWORD)n;
+    }
+    return HFERR_BadStatus;
+}
+
+/* ---- v1.52: the control unit - C:CPUSpeed (and v1.54: C:WaitNet) ---------
+   io_Length: 0 asks, n sets speed n-1 (F11 System -> CPU speed, same order),
+   BMHD_CPU_RESTORE goes back. The kernel (core 2) takes it from the page and
+   says it is done by clearing cpu_req; io_Actual is then cpu_cur. */
+static __attribute__((noinline)) void ctl_beginio(struct BMHDDev *d, struct IOStdReq *io)
+{
+    volatile struct bmhd_shared *m = d->mb;
+    LONG err = 0;
+    io->io_Error = 0;
+    io->io_Actual = 0;
+    if (io->io_Command == BMHD_CMD_NETSTATE) {           /* v1.54: C:WaitNet */
+        m->net_req = 1;
+        ULONG k = 0;
+        while (m->net_req && ++k < 4000000u) ;
+        if (m->net_req) { m->net_req = 0; err = TDERR_NotSpecified; }
+        io->io_Actual = m->net_state;
+        io->io_Offset = m->net_ip;
+    }
+    else if (io->io_Command != BMHD_CMD_CPUSPEED) err = IOERR_NOCMD;
+    else {
+        ULONG r = io->io_Length;
+        if (r) {
+            m->cpu_req = r;
+            ULONG k = 0;
+            while (m->cpu_req && ++k < 4000000u) ;      /* the kernel answers within a millisecond */
+            if (m->cpu_req) { m->cpu_req = 0; err = TDERR_NotSpecified; }
+        }
+        io->io_Actual = m->cpu_cur;
+    }
+    io->io_Error = (BYTE)err;
+    if (!(io->io_Flags & IOF_QUICK)) ReplyMsg(io);
+}
+
 static const UWORD cmds[] = {
     CMD_READ, CMD_WRITE, CMD_UPDATE, CMD_CLEAR, TD_MOTOR, TD_SEEK, TD_FORMAT, TD_REMOVE,
     TD_CHANGENUM, TD_CHANGESTATE, TD_PROTSTATUS, TD_GETDRIVETYPE, TD_ADDCHANGEINT, TD_REMCHANGEINT,
-    TD_GETGEOMETRY, TD_READ64, TD_WRITE64, TD_SEEK64, TD_FORMAT64,
+    TD_GETGEOMETRY, TD_READ64, TD_WRITE64, TD_SEEK64, TD_FORMAT64, HD_SCSICMD,
     NSCMD_DEVICEQUERY, NSCMD_TD_READ64, NSCMD_TD_WRITE64, NSCMD_TD_SEEK64, NSCMD_TD_FORMAT64, 0
 };
 
-void dev_beginio(struct BMHDDev *d, struct IOStdReq *io)
+static __attribute__((noinline)) void unit_do(struct BMHDDev *d, struct IOStdReq *io)
 {
-    struct BMUnit *un = io->io_Unit;
-    ULONG u = un->num;
-    if (u == BMHD_CD_UNIT) { cd_beginio(d, io); return; }
+    ULONG u = ((struct BMUnit *)io->io_Unit)->num;
     volatile struct bmhd_unit *ui = &d->mb->unit_info[u];
     LONG err = 0;
     io->io_Error = 0;
     UWORD cmd = io->io_Command;
+    ULONG log_hi = io->io_Actual;                    /* the offset's high half (64-bit commands), for the log */
     if ((ui->flags & BMHD_UF_FOLDER) &&
         (cmd == CMD_READ || cmd == CMD_WRITE || cmd == TD_FORMAT || cmd == TD_READ64 || cmd == TD_WRITE64 ||
          cmd == TD_FORMAT64 || cmd == NSCMD_TD_READ64 || cmd == NSCMD_TD_WRITE64 || cmd == NSCMD_TD_FORMAT64 ||
-         cmd == TD_GETGEOMETRY))
+         cmd == TD_GETGEOMETRY || cmd == HD_SCSICMD))
         cmd = 0xffff;                                 /* a folder has no blocks */
     switch (cmd) {
     case CMD_READ: case CMD_WRITE: case TD_FORMAT:
@@ -1520,12 +1924,85 @@ void dev_beginio(struct BMHDDev *d, struct IOStdReq *io)
         io->io_Actual = 16;
         break;
     }
+    case HD_SCSICMD:
+        err = hd_scsi(d, io, u, ui);
+        break;
     default:
         err = IOERR_NOCMD;
         break;
+    }
+    /* v1.51, log.txt: the first refused requests of each unit - what the
+       file system asked for and what it got (issue #23) */
+    if (err && io->io_Command != HD_SCSICMD && d->hd_nerr[u] < 8) {
+        d->hd_nerr[u]++;
+        dbg("[BMHD] unit "); dbg_hex(u); dbg(" command "); dbg_hex(io->io_Command);
+        dbg(" offset "); dbg_hex(io->io_Command == CMD_READ || io->io_Command == CMD_WRITE ? 0 : log_hi);
+        dbg(":"); dbg_hex(io->io_Offset); dbg(" length "); dbg_hex(io->io_Length);
+        dbg(" -> error "); dbg_hex((ULONG)(LONG)err); dbg("\n");
     }
     /* TD_ADDCHANGEINT keeps the request; everything else is done now */
     io->io_Error = (BYTE)err;
     if (io->io_Command == TD_ADDCHANGEINT && !err) return;
     if (!(io->io_Flags & IOF_QUICK)) ReplyMsg(io);
+}
+
+/* ---- the hard disks' task ------------------------------------------------
+   Requests to a hard disk are done by a task of our own, not on the caller's
+   stack. Kickstart's FastFileSystem runs every packet on a small stack of its
+   own (512 bytes, fixed in the ROM) and reads the bitmap from the deepest
+   point of creating a file. A whole transfer there plus one task switch ran
+   over the end: "Software Failure, DH0, 80000004" when a file was written to
+   a disk with many full bitmap blocks in a row. */
+#define HD_STACK 4096
+#define HD_PRI   10                                      /* as the file systems, which did this before */
+#define HD_SIG   31
+
+static void hd_task(void)
+{
+    struct BMHDDev *d = ((struct Task *)FindTask(0))->tc_UserData;
+    for (;;) {
+        struct IOStdReq *io;
+        WaitPort(&d->hd_port);
+        while ((io = GetMsg(&d->hd_port))) unit_do(d, io);
+    }
+}
+
+static void new_list(struct List *l)
+{
+    l->lh_Head = (struct Node *)&l->lh_Tail;
+    l->lh_Tail = 0;
+    l->lh_TailPred = (struct Node *)&l->lh_Head;
+}
+
+static void hd_start(struct BMHDDev *d)
+{
+    struct Task *t = &d->hd_tc;
+    UBYTE *stack = AllocMem(HD_STACK, MEMF_PUBLIC | MEMF_CLEAR);
+    if (!stack) return;                                  /* then as before, on the caller's stack */
+    t->tc_Node.ln_Type = NT_TASK;
+    t->tc_Node.ln_Pri = HD_PRI;
+    t->tc_Node.ln_Name = NAME;
+    t->tc_SPLower = stack;
+    t->tc_SPUpper = t->tc_SPReg = stack + HD_STACK;
+    t->tc_UserData = d;
+    new_list(&t->tc_MemEntry);
+    d->hd_port.mp_Node.ln_Type = NT_MSGPORT;
+    d->hd_port.mp_SigBit = HD_SIG;
+    new_list(&d->hd_port.mp_MsgList);
+    d->hd_port.mp_SigTask = t;
+    AddTask(t, hd_task);
+}
+
+/* runs on the caller's stack: keep it small */
+void dev_beginio(struct BMHDDev *d, struct IOStdReq *io)
+{
+    ULONG u = ((struct BMUnit *)io->io_Unit)->num;
+    if (u == BMHD_CTL_UNIT) { ctl_beginio(d, io); return; }
+    if (u == BMHD_CD_UNIT) { cd_beginio(d, io); return; }
+    if (d->hd_port.mp_SigTask && !(d->mb->unit_info[u].flags & BMHD_UF_FOLDER)) {
+        io->io_Flags &= (UBYTE)~IOF_QUICK;
+        PutMsg(&d->hd_port, io);
+        return;
+    }
+    unit_do(d, io);
 }

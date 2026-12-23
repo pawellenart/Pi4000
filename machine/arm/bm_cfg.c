@@ -112,6 +112,11 @@ static const struct { const char *key, *name; uint32_t ips; } cpu_speeds[] = {
 };
 #define NCPUSPEED ((int)(sizeof cpu_speeds / sizeof cpu_speeds[0]))
 static int cpu_speed_i;
+/* v1.52: the CPU's way to Chip RAM. 0: at the A4000's 7 MHz, as on the real
+   machine (default). 1: not held back - like Amiberry and WinUAE; programs
+   that keep their data in Chip RAM run faster, timing-sensitive ones may
+   not. bm-amiga.ini chipspeed=real|fast, F11 -> System -> Chip RAM speed. */
+volatile int bm_chip_fast;
 static void cpu_speed_apply(void)
 {
     extern volatile uint32_t frf_cpu_ips;
@@ -508,6 +513,7 @@ static void sys_to_text(const msys_t *s, cfg_t *c)
 static const char *const disp_keys[BMD_N] = {
     "bm_scanlines", "bm_scan_shape", "bm_crt_mask", "bm_look", "bm_size", "bm_scale",
     "bm_brightness", "bm_gamma", "bm_flicker_fixer", "bm_hdmi_volume", "bm_soft_h", "bm_soft_v",
+    "bm_monitor",                                /* v1.58: F11 > Display > Monitor (issue #27) */
 };
 
 void bm_cfg_display_get(int v[BMD_N], int valid[BMD_N])
@@ -878,6 +884,21 @@ static void card_load(void)
         { extern volatile int bm_cd_auto; bm_cd_auto = ieq(c, "on") || ieq(c, "an") || ieq(c, "1"); }
         kv_get(ini_text, "amiganet", c, sizeof c);   /* v1.47: lan = the Amiga's own address in the home network */
         { extern volatile int bm_anet_lan; bm_anet_lan = ieq(c, "lan"); }
+        kv_get(ini_text, "gpiojoy", c, sizeof c);     /* v1.57: Atari joysticks on GPIO (bm_gpio_joy.c, PR #33) */
+        {
+            int v = (c[0] == '1' || c[0] == '2') && !c[1] ? c[0] - '0' : 0;
+#ifdef BM_GPIO_JOY
+            extern volatile int bm_gpio_joy_req;
+            bm_gpio_joy_req = v;
+#else
+            if (v) kprintf("[BM-CFG] gpiojoy=%d: GPIO joysticks are there on the Pi 4 and 400 only - ignored\n", v);
+#endif
+        }
+        kv_get(ini_text, "usbauto", c, sizeof c);     /* v1.57: mount a USB stick when plugged in */
+        { extern volatile int bm_usb_auto; bm_usb_auto = ieq(c, "on") || ieq(c, "an") || ieq(c, "1"); }
+        kv_get(ini_text, "chipspeed", c, sizeof c);   /* v1.52 */
+        bm_chip_fast = ieq(c, "fast") || ieq(c, "schnell");
+        if (bm_chip_fast) kprintf("[BM-CFG] Chip RAM speed: fast (not held to 7 MHz)\n");
         kv_get(ini_text, "cpu", c, sizeof c);
         for (int i = 0; c[0] && i < NCPUSPEED; i++)
             if (ieq(c, cpu_speeds[i].key)) { cpu_speed_i = i; cpu_speed_apply(); }
@@ -938,13 +959,42 @@ void bm_cfg_boot(void)
     } else {
         kprintf("[BM-CFG] no SD access (%d) - built-in A4000 settings\n", sd_err);
     }
+    /* Resolve LEDs before secondary cores start, even without an INI.
+       Share the locked mailbox read with default audio selection. */
+    extern uint32_t frf_get_board_revision(void);
+    uint32_t rev = 0;
+#if defined(AGA_PI3) || defined(AGA_PI5)
+    if (!audio_chosen)
+#endif
+        rev = frf_get_board_revision();
+    {
+        extern void bm_led_configure(uint32_t, int, int, int);
+        extern volatile int bm_led_active_low, bm_led_power_dim;
+        static const char *const keys[] = { "led_power", "led_disk", "led_wlan" };
+        char c[32];
+        int pins[3];
+        for (int i = 0; i < 3; i++) {
+            kv_get(ini_text, keys[i], c, sizeof c);
+            int v = -1;
+            if (!i && (!kv_has(ini_text, keys[i]) || ieq(c, "auto"))) v = -2;
+            else if (c[0] >= '0' && c[0] <= '9') {
+                v = 0;
+                for (const char *q = c; *q >= '0' && *q <= '9' && v < 100; q++)
+                    v = v * 10 + (*q - '0');
+            }
+            pins[i] = v;
+        }
+        bm_led_configure(rev, pins[0], pins[1], pins[2]);
+        kv_get(ini_text, "led_active_low", c, sizeof c);
+        bm_led_active_low = ieq(c, "on") || ieq(c, "an") || ieq(c, "1") || ieq(c, "yes");
+        kv_get(ini_text, "led_power_dim", c, sizeof c);
+        bm_led_power_dim = !(ieq(c, "off") || ieq(c, "aus") || ieq(c, "0") || ieq(c, "no"));
+    }
     if (!audio_chosen) {
         /* 2W_Amiga: no output saved yet. On composite the TV has no HDMI
            sound: a USB sound card (used once one is found). A Zero 2 W has
            no headphone jack: HDMI. The Pi 3 keeps the jack. */
         extern int aga_composite(void);
-        extern uint32_t frf_get_board_revision(void);
-        uint32_t rev = frf_get_board_revision();
         int zero2w = (rev & (1u << 23)) && ((rev >> 4) & 0xffu) == 0x12u;
         if (aga_composite()) { audio_usb = 1; audio_jack = 0; }
         else if (zero2w)     { audio_jack = 0; }
@@ -1904,6 +1954,19 @@ void bm_osd_cpuspeed_step(int dir)
     cpu_speed_apply();
     kprintf("[BM-CFG] CPU speed: %s\n", bm_osd_cpuspeed_name(1));
 }
+/* v1.52: C:CPUSpeed on the Amiga (bm_hd.c). Index as in cpu_speeds[];
+   only until power-off - like the menu, it is saved only with "Save". */
+int bm_cpu_speed_get(void) { return cpu_speed_i; }
+int bm_cpu_speed_set(int i)
+{
+    if (i < 0 || i >= NCPUSPEED) return -1;
+    if (i != cpu_speed_i) {
+        cpu_speed_i = i;
+        cpu_speed_apply();
+        kprintf("[BM-CFG] CPU speed from the Amiga (CPUSpeed): %s\n", bm_osd_cpuspeed_name(1));
+    }
+    return 0;
+}
 void bm_osd_mouse_step(int dir)
 {
     static const int st[7] = { 50, 75, 100, 125, 150, 200, 250 };
@@ -2116,6 +2179,7 @@ int bm_osd_save_restart(const int disp[BMD_N])
     kv_set(ini_text, &ini_len, 4096, "pause", pause_on ? "on" : "off");
     kv_set(ini_text, &ini_len, 4096, "turbo", floppy_turbo ? "on" : "off");
     kv_set(ini_text, &ini_len, 4096, "cpu", cpu_speeds[cpu_speed_i].key);
+    kv_set(ini_text, &ini_len, 4096, "chipspeed", bm_chip_fast ? "fast" : "real");
     {   char b[16]; b[0] = (char)('0' + stereo_i); b[1] = 0; kv_set(ini_text, &ini_len, 4096, "stereo", b);
         itoa_s(b, bm_mouse_pct); kv_set(ini_text, &ini_len, 4096, "maus", b);
         kv_set(ini_text, &ini_len, 4096, "filter", afilter == 1 ? "a500" : afilter == 2 ? "a1200" : "off"); }
@@ -2128,6 +2192,7 @@ int bm_osd_save_restart(const int disp[BMD_N])
         kv_set(ini_text, &ini_len, 4096, "rctrl", bm_rctrl_ramiga ? "amiga" : "ctrl");
         { extern volatile int bm_anet_lan; kv_set(ini_text, &ini_len, 4096, "amiganet", bm_anet_lan ? "lan" : "nat"); }
         { extern volatile int bm_cd_auto; kv_set(ini_text, &ini_len, 4096, "cd0auto", bm_cd_auto ? "on" : "off"); }
+        { extern volatile int bm_usb_auto; kv_set(ini_text, &ini_len, 4096, "usbauto", bm_usb_auto ? "on" : "off"); }
     }
     {   char t[4] = { (char)('0' + pi_clock_pct / 100), (char)('0' + pi_clock_pct / 10 % 10), (char)('0' + pi_clock_pct % 10), 0 };
         kv_set(ini_text, &ini_len, 4096, "takt", pi_clock_pct == 100 ? "100" : t + 1); }

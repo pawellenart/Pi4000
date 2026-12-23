@@ -217,6 +217,10 @@ typedef struct playfield {
     int      fetch_start_h;       /* hpos of the first fetch cycle this line (-1 = not started) */
     int      fetch_done;          /* fetch finished this line (modulos added) */
     int      mod_added;           /* the modulos were added for this line */
+    /* 2W_Amiga: CPU writes to BPLxPTH/L that landed in the line's last fetch
+       block, applied once the fetch has ended (bit 2n = BPLnPTH, 2n+1 = L) */
+    uint32_t cpu_pt_pend;
+    uint16_t cpu_pt_val[2 * AGA_MAX_PLANES];
     unsigned mod_planes;          /* bit n: plane n+1 was fetched in the line's last block,
                                      so it takes its modulo */
     uint64_t slot_used[4];        /* bit h: the bitplane DMA fetched at colour clock h */

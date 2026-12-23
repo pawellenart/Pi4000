@@ -1,5 +1,12 @@
 # Pi4000
 
+<p align="center">
+  <a href="https://pi4000.com/"><b>🌐&nbsp;pi4000.com</b></a> – the website with all guides:
+  <a href="https://pi4000.com/download/">Download</a> ·
+  <a href="https://pi4000.com/">Get started</a> ·
+  <a href="https://pi4000.com/whats-new/">What's new</a>
+</p>
+
 > **Thank you** to **Paweł Lenart** (hrwath) and **nobody**, both from the
 > [English Amiga Board](https://eab.abime.net/), for their patches: the Pi 500, the A4000 Kickstarts,
 > a much faster chipset core and sprites, and many fixes. Details [below](#origins-thanks-and-licences).
@@ -88,7 +95,7 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
   appears as **PI4000** under "Network" in Windows Explorer and the Mac Finder:
   share `\\PI4000\amiga` (Mac: `smb://pi4000.local/amiga`), any user name,
   password `amiga`. The A4000's battery clock is set from the internet time.
-  On the Pi 500 WLAN is a [beta](#raspberry-pi-500)
+  Works on the [Pi 500](#raspberry-pi-500) too
 - **Network for the Amiga** (v1.43): a network card **`uaenet.device`** (SANA-II,
   same name as in WinUAE) that goes out through the Pi's WLAN – Pi4000 is the
   router (DHCP, Amiga 10.0.2.15, like WinUAE's slirp). Web, FTP, mail, IRC,
@@ -97,6 +104,25 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
   Amigas and network games reach it. The folder `amiga/hdd/tools/wifi` has an installer to
   double-click: on OS 3.2 it sets up Roadshow, on OS 3.1/3.9 it installs the
   free TCP/IP stack AmiTCP_NG; see [docs/NETWORK.md](docs/NETWORK.md)
+- **CPU speed from the Shell** (v1.52): `CPUSpeed A1200`, `CPUSpeed RESTORE` –
+  the same speeds as F11 → System → CPU speed, for scripts and WHDLoad
+  (`ExecuteStartup=CPUSpeed A1200`, `ExecuteCleanup=CPUSpeed RESTORE`): a game
+  runs like on an A1200, Workbench stays at full speed. In
+  `amiga/hdd/tools/cpuspeed`, copy it to `C:` once
+- **WaitNet** (v1.54): waits in `S:User-Startup` until the Pi's WLAN is
+  connected, so an SMB share mounted at the start no longer comes too early.
+  In `amiga/hdd/tools/waitnet`, copy it to `C:` once
+- **USB sticks** (v1.57, Pi 4/400/500): a FAT32 or exFAT stick appears on the
+  Workbench as its own drive `USB0:` – mounted and ejected in F11 → Drives →
+  USB stick, or by itself when plugged in. Read-only for now
+  ([docs/USB-STICK.md](docs/USB-STICK.md))
+- **Atari joysticks on the GPIO pins** (v1.57, Pi 4/400, contributed by
+  mcgurk): one or two Commodore/Atari joysticks through a BMC64-style adapter,
+  switched on with `gpiojoy=1` or `gpiojoy=2` in `bm-amiga.ini`; the second
+  stick shares port 1 with the mouse ([docs/GPIO_ATARI.md](docs/GPIO_ATARI.md))
+- **LEDs in your own case** (v1.54): power, drive and WLAN LEDs on the Pi's
+  GPIO pins, set in `bm-amiga.ini` – the power LED dims with the audio filter,
+  as on the real Amiga ([docs/LEDS.md](docs/LEDS.md))
 - RTG (Picasso96) with the built-in graphics card **uaegfx** (like WinUAE):
   install Picasso96, choose "uaegfx", done – modes up to 1920x1080 in 8, 16 and
   32 bit, with a hardware mouse pointer (Pi 4/400). Picasso96 does not start next to
@@ -197,10 +223,10 @@ menu), **F11**/**F12** close at once. Held arrow keys repeat.
 
 | Area | Contents |
 |---|---|
-| System | Kickstart, CPU (always 68040 JIT), CPU speed (full or like a real 68000 to 68060), Pi clock, measured clock and temperature, chipset AGA/ECS, video standard PAL/NTSC, Amiga reset |
+| System | Kickstart, CPU (always 68040 JIT), CPU speed (full or like a real 68000 to 68060; also from the Shell with `CPUSpeed`), Chip RAM speed (real 7 MHz like an A4000, or fast like Amiberry/WinUAE), Pi clock, measured clock and temperature, chipset AGA/ECS, video standard PAL/NTSC, Amiga reset |
 | Memory | Chip RAM, Fast RAM (Zorro III card, 128 MB), Emu68 RAM (the Pi's RAM, about 880 MB) – each free / total |
-| Display | Scanlines, shape, CRT mask, look, size, scale, brightness, gamma, flicker fixer, softening (Soft H/V), HDMI output |
-| Drives | Number of floppy drives, floppy turbo, hard disks DH0–DH3, the CD drive CD0 (the disc changes at once), make a new hard disk (an .hdf or a folder) |
+| Display | Scanlines, shape, CRT mask, look, size, scale, brightness, gamma, flicker fixer, softening (Soft H/V), HDMI output, Monitor (the Pi's temperature and frames per second in the top right corner: green, yellow at the temperature limit, red while the Pi throttles or gets too little voltage) |
+| Drives | Number of floppy drives, floppy turbo, hard disks DH0–DH3, the CD drive CD0 (the disc changes at once), the USB stick (mount / eject, automatic), make a new hard disk (an .hdf or a folder) |
 | Controller | Amiga port, button mapping (fire, fire 2, jump, menu button), autofire, keyboard joystick, mouse speed |
 | Bluetooth | Search for controllers, pair, show paired ones |
 | WLAN | On/off, network (Enter: list of networks, then password), status, address of the file page, network share and its password |
@@ -275,11 +301,11 @@ default applies.
   headphone jack and USB sound cards; the Zero 2 W also on a TV over composite
   ([notes](docs/ZERO2W-COMPOSITE-USB-AUDIO.md))
 - **Raspberry Pi 4 / 400** – their own kernel (chosen automatically): SD card,
-  USB keyboard and mouse, Bluetooth controllers, WLAN, HDMI sound and USB sound
-  cards; USB gamepads and USB sticks are not tested there yet
+  USB keyboard and mouse, Bluetooth controllers, WLAN, HDMI sound, USB sound
+  cards and USB sticks (read-only); USB gamepads are not tested there yet
 - **Raspberry Pi 500** – supported since v1.44, with a kernel of its own
-  (chosen automatically); WLAN is a beta, and so is Bluetooth, for one
-  controller only; see below
+  (chosen automatically), with WLAN; Bluetooth is a beta, for one controller
+  only; see below
 
 ### Raspberry Pi 500
 
@@ -299,7 +325,8 @@ The aim is to match the Pi 4 and 400. Details and technical notes:
 | Built-in keyboard, USB mouse, menus | Works |
 | USB hubs, plugging in later, USB sound cards | Not tested yet |
 | HDMI output (720p, 1080p …) in the menu | No effect: the Pi 500's firmware chooses the resolution |
-| WLAN | **Beta**: it works, but needs more tests in a better network. It connects, and the file page and network share work, but speed varies a lot and big copies broke off on 5 GHz in the only network tried, which may itself be the cause. Check big files after copying ([details](docs/PI500.md#stage-5-wlan)). The Amiga's network is not tested yet |
+| WLAN: file page and network share | Works on 2.4 and 5 GHz: 100 MB copies both ways at 2.6 to 3.4 MB/s, and 30 minutes without a break ([details](docs/PI500.md#stage-5-wlan)) |
+| The Amiga's own network over WLAN | Not tested yet |
 | Bluetooth controllers | **Beta, one controller only**: a second one is refused while one is connected, so no two players over Bluetooth yet; that is on the [roadmap](ROADMAP.md). Pairing, buttons, button mapping, coming back by itself and the F11 menu by controller work, tried with one PS4-type controller ([details](docs/PI500.md#stage-5-bluetooth)) |
 | CRT effects | Not yet |
 | Headphone jack | The Pi 500 has none: sound goes to HDMI |

@@ -256,6 +256,47 @@ static inline APTR GetMsg(APTR port)
     return r;
 }
 
+struct MsgPort { struct Node mp_Node; UBYTE mp_Flags, mp_SigBit; APTR mp_SigTask; struct List mp_MsgList; };
+struct Task {
+    struct Node tc_Node; UBYTE tc_Flags, tc_State; BYTE tc_IDNestCnt, tc_TDNestCnt;
+    ULONG tc_SigAlloc, tc_SigWait, tc_SigRecvd, tc_SigExcept; UWORD tc_TrapAlloc, tc_TrapAble;
+    APTR tc_ExceptData, tc_ExceptCode, tc_TrapData, tc_TrapCode, tc_SPReg, tc_SPLower, tc_SPUpper;
+    APTR tc_Switch, tc_Launch; struct List tc_MemEntry; APTR tc_UserData;
+};
+_Static_assert(sizeof(struct MsgPort) == 34, "MsgPort");
+_Static_assert(__builtin_offsetof(struct Task, tc_SPReg) == 54 && sizeof(struct Task) == 92, "Task");
+#define NT_TASK    1
+#define NT_MSGPORT 4
+static inline void AddTask(struct Task *t, void (*start)(void))
+{
+    register APTR a1 __asm__("a1") = t; register APTR a2 __asm__("a2") = (APTR)start; register APTR a3 __asm__("a3") = 0;
+    APTR a6 = SysBase;
+    __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr -282(%%a6)\n\tmove.l (%%sp)+,%%a6" : "+r"(a1), "+r"(a2), "+r"(a3) : [lbase] "a"(a6) : "d0", "d1", "a0", "cc", "memory");
+}
+
+/* v1.57: signals, devices and IO (the USB stick drive's timer, input events) */
+#define EXEC_D0(off, v) ({ register LONG _r __asm__("d0"); register LONG _d0 __asm__("d0") = (LONG)(v); APTR _a6 = SysBase; \
+    __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr %c2(%%a6)\n\tmove.l (%%sp)+,%%a6" : "=r"(_r) : "0"(_d0), "i"(off), [lbase] "a"(_a6) : "d1", "a0", "a1", "cc", "memory"); _r; })
+#define EXEC_A1(off, v) ({ register LONG _r __asm__("d0"); register APTR _a1 __asm__("a1") = (APTR)(v); APTR _a6 = SysBase; \
+    __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr %c2(%%a6)\n\tmove.l (%%sp)+,%%a6" : "=r"(_r), "+r"(_a1) : "i"(off), [lbase] "a"(_a6) : "d1", "a0", "cc", "memory"); _r; })
+static inline LONG AllocSignal(LONG n) { return EXEC_D0(-330, n); }
+static inline void FreeSignal(LONG n) { (void)EXEC_D0(-336, n); }
+static inline ULONG Wait(ULONG mask) { return (ULONG)EXEC_D0(-318, mask); }
+static inline LONG DoIO(APTR io) { return EXEC_A1(-456, io); }
+static inline void SendIO(APTR io) { (void)EXEC_A1(-462, io); }
+static inline LONG CheckIO(APTR io) { return EXEC_A1(-468, io); }
+static inline LONG WaitIO(APTR io) { return EXEC_A1(-474, io); }
+static inline void AbortIO(APTR io) { (void)EXEC_A1(-480, io); }
+static inline void CloseDevice(APTR io) { (void)EXEC_A1(-450, io); }
+static inline LONG OpenDevice(const char *name, ULONG unit, APTR io, ULONG flags)
+{
+    register LONG r __asm__("d0"); register const char *a0 __asm__("a0") = name; register ULONG d0 __asm__("d0") = unit;
+    register APTR a1 __asm__("a1") = io; register ULONG d1 __asm__("d1") = flags; APTR a6 = SysBase;
+    __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr -444(%%a6)\n\tmove.l (%%sp)+,%%a6"
+                     : "=r"(r), "+r"(a0), "+r"(a1), "+r"(d1) : "0"(d0), [lbase] "a"(a6) : "cc", "memory");
+    return r;
+}
+
 static inline void PutMsg(APTR port, APTR msg)
 {
     register APTR a0 __asm__("a0") = port; register APTR a1 __asm__("a1") = msg; APTR a6 = SysBase;

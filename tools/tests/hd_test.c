@@ -16,6 +16,15 @@ uintptr_t vid_base;      /* bm_hd_map: no RTG card memory in the test */
 uint32_t vid_memory;
 
 static volatile struct bmhd_shared *pg;
+/* v1.52: bm_hd.c asks bm_cfg.c for the CPU speed (C:CPUSpeed) */
+void bm_anet_attach(volatile struct bmhd_net *n) { (void)n; }   /* v1.43: no network in the test */
+static int t_speed;
+int bm_cpu_speed_get(void) { return t_speed; }
+/* v1.54: bm_hd.c asks bm_wlan.c / bm_net.c for C:WaitNet */
+static int t_wlan; static const char *t_ip;
+int bm_wlan_state(void) { return t_wlan; }
+int bm_net_ip(char *out) { if (!t_ip) return 0; strcpy(out, t_ip); return 1; }
+int bm_cpu_speed_set(int i) { if (i < 0 || i >= 10) return -1; t_speed = i; return 0; }
 static unsigned long nreq;
 static const char *cur_what = "";
 
@@ -127,6 +136,47 @@ int main(int argc, char **argv)
     extern volatile struct bmhd_shared *bm_hd_test_page(void);
     pg = bm_hd_test_page();
     printf("page %x, %u unit(s)\n", a, pg->units);
+    {   /* Amiga resets: two pages in turn, but never one still being worked on */
+        volatile struct bmhd_shared *p[5];
+        p[0] = pg;
+        for (int i = 1; i < 4; i++) { bm_hd_map(0, 0); p[i] = bm_hd_test_page(); }
+        p[2]->state = BMHD_BUSY;
+        bm_hd_map(0, 0); p[4] = bm_hd_test_page();
+        int ok = p[1] != p[0] && p[2] == p[0] && p[3] == p[1] && p[4] != p[2] && p[4] != p[3] &&
+                 p[2]->state == BMHD_BUSY && p[4]->state == BMHD_IDLE && p[4]->magic == BMHD_MAGIC;
+        printf("Amiga resets: %s\n", ok ? "ok" : "FAILED");
+        if (!ok) return 1;
+        pg = p[4];
+    }
+    if (!strcmp(argv[1], "cpu")) {                  /* v1.52: C:CPUSpeed, the kernel side */
+        int bad = 0;
+#define CPU(r, want, what) do { pg->cpu_req = (r); bm_hd_service(); \
+        int ok = pg->cpu_req == 0 && pg->cpu_cur == (uint32_t)(want); \
+        printf("%s %s (cur %05x)\n", ok ? "ok " : "!! ", what, pg->cpu_cur); bad += !ok; } while (0)
+        CPU(0, 0, "asked: full");
+        CPU(8, 7 | BMHD_CPU_SAVED, "A1200 set, full kept for RESTORE");
+        CPU(10, 9 | BMHD_CPU_SAVED, "A500 set, still full kept");
+        CPU(BMHD_CPU_RESTORE, 0, "RESTORE: full again");
+        CPU(BMHD_CPU_RESTORE, 0, "RESTORE twice: stays");
+        CPU(99, 0, "unknown speed: nothing changes");
+        CPU(8, 7 | BMHD_CPU_SAVED, "A1200 again");
+        t_speed = 3;                                 /* the menu */
+        CPU(0, 3, "changed in the menu: the menu wins, nothing kept");
+        CPU(BMHD_CPU_RESTORE, 3, "RESTORE after the menu: stays");
+#define NET(w, ip, want, wantip, what) do { t_wlan = (w); t_ip = (ip); pg->net_req = 1; bm_hd_service(); \
+        int ok = pg->net_req == 0 && pg->net_state == (want) && pg->net_ip == (uint32_t)(wantip); \
+        printf("%s %s (state %u ip %08x)\n", ok ? "ok " : "!! ", what, pg->net_state, pg->net_ip); bad += !ok; } while (0)
+        NET(0, NULL, BMHD_NET_OFF, 0, "WaitNet: WLAN off");
+        NET(1, NULL, BMHD_NET_WAIT, 0, "WaitNet: WLAN starting");
+        NET(3, NULL, BMHD_NET_WAIT, 0, "WaitNet: joining");
+        NET(4, NULL, BMHD_NET_WAIT, 0, "WaitNet: connected, no address yet");
+        NET(4, "192.168.178.95", BMHD_NET_READY, 0xc0a8b25f, "WaitNet: connected with address");
+        NET(5, NULL, BMHD_NET_WAIT, 0, "WaitNet: failed - keeps waiting (it tries again)");
+        pg->net_req = 0; t_wlan = 4; t_ip = "10.0.0.1"; bm_hd_service();
+        { int ok = pg->net_state == BMHD_NET_WAIT; printf("%s WaitNet: nothing asked, nothing answered\n", ok ? "ok " : "!! "); bad += !ok; }
+        printf("%s\n", bad ? "FAILED" : "PASS");
+        return bad ? 1 : 0;
+    }
     for (uint32_t un = 0; un < pg->units; un++) {
         volatile struct bmhd_unit *ui = &pg->unit_info[un];
         if (!(ui->flags & BMHD_UF_FOLDER)) { printf("unit %u: image %s\n", un, (const char *)ui->dosname); continue; }
