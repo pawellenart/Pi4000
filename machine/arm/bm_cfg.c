@@ -513,6 +513,7 @@ static void sys_to_text(const msys_t *s, cfg_t *c)
 static const char *const disp_keys[BMD_N] = {
     "bm_scanlines", "bm_scan_shape", "bm_crt_mask", "bm_look", "bm_size", "bm_scale",
     "bm_brightness", "bm_gamma", "bm_flicker_fixer", "bm_hdmi_volume", "bm_soft_h", "bm_soft_v",
+    "bm_monitor",                                /* v1.58: F11 > Display > Monitor (issue #27) */
 };
 
 void bm_cfg_display_get(int v[BMD_N], int valid[BMD_N])
@@ -883,20 +884,6 @@ static void card_load(void)
         { extern volatile int bm_cd_auto; bm_cd_auto = ieq(c, "on") || ieq(c, "an") || ieq(c, "1"); }
         kv_get(ini_text, "amiganet", c, sizeof c);   /* v1.47: lan = the Amiga's own address in the home network */
         { extern volatile int bm_anet_lan; bm_anet_lan = ieq(c, "lan"); }
-        {   /* v1.54: LEDs on GPIO pins (bm_led.c) - only set by hand in the ini */
-            extern volatile int bm_led_pin[3], bm_led_active_low, bm_led_power_dim;
-            static const char *const k[3] = { "led_power", "led_disk", "led_wlan" };
-            for (int i = 0; i < 3; i++) {
-                kv_get(ini_text, k[i], c, sizeof c);
-                int v = -1;
-                if (c[0] >= '0' && c[0] <= '9') { v = 0; for (const char *q = c; *q >= '0' && *q <= '9'; q++) v = v * 10 + (*q - '0'); }
-                bm_led_pin[i] = v;
-            }
-            kv_get(ini_text, "led_active_low", c, sizeof c);
-            bm_led_active_low = ieq(c, "on") || ieq(c, "an") || ieq(c, "1") || ieq(c, "yes");
-            kv_get(ini_text, "led_power_dim", c, sizeof c);
-            bm_led_power_dim = !(ieq(c, "off") || ieq(c, "aus") || ieq(c, "0") || ieq(c, "no"));
-        }
         kv_get(ini_text, "gpiojoy", c, sizeof c);     /* v1.57: Atari joysticks on GPIO (bm_gpio_joy.c, PR #33) */
         {
             int v = (c[0] == '1' || c[0] == '2') && !c[1] ? c[0] - '0' : 0;
@@ -972,13 +959,42 @@ void bm_cfg_boot(void)
     } else {
         kprintf("[BM-CFG] no SD access (%d) - built-in A4000 settings\n", sd_err);
     }
+    /* Resolve LEDs before secondary cores start, even without an INI.
+       Share the locked mailbox read with default audio selection. */
+    extern uint32_t frf_get_board_revision(void);
+    uint32_t rev = 0;
+#if defined(AGA_PI3) || defined(AGA_PI5)
+    if (!audio_chosen)
+#endif
+        rev = frf_get_board_revision();
+    {
+        extern void bm_led_configure(uint32_t, int, int, int);
+        extern volatile int bm_led_active_low, bm_led_power_dim;
+        static const char *const keys[] = { "led_power", "led_disk", "led_wlan" };
+        char c[32];
+        int pins[3];
+        for (int i = 0; i < 3; i++) {
+            kv_get(ini_text, keys[i], c, sizeof c);
+            int v = -1;
+            if (!i && (!kv_has(ini_text, keys[i]) || ieq(c, "auto"))) v = -2;
+            else if (c[0] >= '0' && c[0] <= '9') {
+                v = 0;
+                for (const char *q = c; *q >= '0' && *q <= '9' && v < 100; q++)
+                    v = v * 10 + (*q - '0');
+            }
+            pins[i] = v;
+        }
+        bm_led_configure(rev, pins[0], pins[1], pins[2]);
+        kv_get(ini_text, "led_active_low", c, sizeof c);
+        bm_led_active_low = ieq(c, "on") || ieq(c, "an") || ieq(c, "1") || ieq(c, "yes");
+        kv_get(ini_text, "led_power_dim", c, sizeof c);
+        bm_led_power_dim = !(ieq(c, "off") || ieq(c, "aus") || ieq(c, "0") || ieq(c, "no"));
+    }
     if (!audio_chosen) {
         /* 2W_Amiga: no output saved yet. On composite the TV has no HDMI
            sound: a USB sound card (used once one is found). A Zero 2 W has
            no headphone jack: HDMI. The Pi 3 keeps the jack. */
         extern int aga_composite(void);
-        extern uint32_t frf_get_board_revision(void);
-        uint32_t rev = frf_get_board_revision();
         int zero2w = (rev & (1u << 23)) && ((rev >> 4) & 0xffu) == 0x12u;
         if (aga_composite()) { audio_usb = 1; audio_jack = 0; }
         else if (zero2w)     { audio_jack = 0; }

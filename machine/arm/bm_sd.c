@@ -388,18 +388,37 @@ int bm_sd_init(void)
     return rc;
 }
 
+/* v1.59: the card's own work, for amiga/sys/log.txt (issue #36): commands,
+   sectors and microseconds, reads and writes apart */
+volatile uint32_t bm_sd_st[2][3];               /* [0] read, [1] write: commands, sectors, us */
+static void sd_count(int w, uint32_t count, uint64_t t0)
+{
+    uint64_t t1, fq;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t1));
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(fq));
+    bm_sd_st[w][0]++;
+    bm_sd_st[w][1] += count;
+    bm_sd_st[w][2] += fq ? (uint32_t)((t1 - t0) * 1000000u / fq) : 0;
+}
+
 int bm_sd_read(uint32_t lba, uint32_t count, void *buf)
 {
+    uint64_t t0;
     sd_lock();
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t0));
     int rc = xfer(lba, count, (uint8_t *)buf, 1);
+    sd_count(0, count, t0);
     sd_unlock();
     return rc;
 }
 
 int bm_sd_write(uint32_t lba, uint32_t count, const void *buf)
 {
+    uint64_t t0;
     sd_lock();
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t0));
     int rc = xfer(lba, count, (uint8_t *)(uintptr_t)buf, 0);
+    sd_count(1, count, t0);
     sd_unlock();
     return rc;
 }

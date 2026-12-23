@@ -950,6 +950,27 @@ static void net_service(volatile struct bmhd_shared *s)
     s->net_req = 0;
 }
 
+/* v1.59: per drive, for amiga/sys/log.txt (bm_log.c, every second): bytes
+   read and written, requests, and the time they took (issue #36) */
+volatile uint32_t bm_hd_st[BMHD_UNITS + 1][4];   /* read B, written B, requests, us */
+_Static_assert(BMHD_UNITS + 1 == 5, "bm_log.c: BMHD_LOG_UNITS");
+static void hd_count(int un, uint32_t rd, uint32_t wr)
+{
+    if (un < 0 || un > (int)BMHD_UNITS) return;
+    uint64_t t1 = 0, fq = 0;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t1));
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(fq));
+    bm_hd_st[un][0] += rd;
+    bm_hd_st[un][1] += wr;
+    bm_hd_st[un][2]++;
+    bm_hd_st[un][3] += fq ? (uint32_t)((t1 - bm_hd_last_req) * 1000000u / fq) : 0;
+}
+const char *bm_hd_unit_name(int un)               /* "DH1", for the log */
+{
+    if (un < 0 || un > (int)BMHD_UNITS || (un != USBI && un >= nunits)) return "";
+    return units[un].info.dosname;
+}
+
 void bm_hd_service(void)
 {
     volatile struct bmhd_shared *s = __atomic_load_n(&page, __ATOMIC_ACQUIRE);
@@ -1055,6 +1076,8 @@ void bm_hd_service(void)
                         un, cmd, lba, n, lnm, res, us);
             }
         }
+        hd_count((int)un, cmd == BMHD_FS_READ && res > 0 ? (uint32_t)res : 0u,
+                 cmd == BMHD_FS_WRITE && res > 0 ? (uint32_t)res : 0u);
         s->result = (uint32_t)res;
         s->completed = seq;
         __asm__ volatile("dmb ish" ::: "memory");
@@ -1076,6 +1099,7 @@ void bm_hd_service(void)
     else {
         int rc = xfer(&units[un], lba, n, (uint8_t *)s->data, cmd == BMHD_WRITE);
         res = rc ? -10 + rc : (int32_t)n;
+        hd_count((int)un, cmd == BMHD_READ ? n * 512u : 0u, cmd == BMHD_WRITE ? n * 512u : 0u);
     }
     s->result = (uint32_t)res;
     s->completed = seq;
