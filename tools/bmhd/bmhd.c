@@ -38,6 +38,9 @@ struct BMHDDev {
     UBYTE sense[18];                 /* for REQUEST SENSE */
     /* v1.51: log.txt, per hard disk unit: refused commands, SCSI commands */
     UBYTE hd_nerr[BMHD_UNITS], hd_nscsi[BMHD_UNITS];
+    /* the hard disks' own task: see hd_task() */
+    struct MsgPort hd_port;
+    struct Task hd_tc;
 };
 
 /* RTF_AUTOINIT table, the RomTag (stubs.S) points here. The device lives in
@@ -1205,6 +1208,7 @@ static APTR boot_board(struct Library *eb)
 void rtg_install(volatile struct bmhd_shared *m);
 void net_install(volatile struct bmhd_shared *m);
 
+static void hd_start(struct BMHDDev *d);
 struct BMHDDev *dev_init(struct BMHDDev *d, BPTR seg)
 {
     d->seg = seg;
@@ -1244,8 +1248,10 @@ struct BMHDDev *dev_init(struct BMHDDev *d, BPTR seg)
         /* v1.33: hard disks (with all their partitions) first, then the
            folders - so a folder gives way to a partition of the same name */
         for (ULONG u = 0; u < n && u < BMHD_UNITS; u++)
-            if (d->mb->unit_info[u].present && !(d->mb->unit_info[u].flags & BMHD_UF_FOLDER))
+            if (d->mb->unit_info[u].present && !(d->mb->unit_info[u].flags & BMHD_UF_FOLDER)) {
+                if (!d->hd_port.mp_SigTask) hd_start(d);
                 mount_unit(d, eb, cd, u, blk);
+            }
         for (ULONG u = 0; u < n && u < BMHD_UNITS; u++)
             if (d->mb->unit_info[u].present && (d->mb->unit_info[u].flags & BMHD_UF_FOLDER))
                 mount_folder(d, eb, cd, u);
@@ -1575,7 +1581,7 @@ static const UWORD cd_cmds[] = {
     NSCMD_DEVICEQUERY, NSCMD_TD_READ64, NSCMD_TD_SEEK64, 0
 };
 
-static void cd_beginio(struct BMHDDev *d, struct IOStdReq *io)
+static __attribute__((noinline)) void cd_beginio(struct BMHDDev *d, struct IOStdReq *io)
 {
     volatile struct bmhd_cd *c = &d->mb->cd;
     LONG err = 0;
@@ -1815,7 +1821,7 @@ static LONG hd_scsi(struct BMHDDev *d, struct IOStdReq *io, ULONG u, volatile st
    io_Length: 0 asks, n sets speed n-1 (F11 System -> CPU speed, same order),
    BMHD_CPU_RESTORE goes back. The kernel (core 2) takes it from the page and
    says it is done by clearing cpu_req; io_Actual is then cpu_cur. */
-static void ctl_beginio(struct BMHDDev *d, struct IOStdReq *io)
+static __attribute__((noinline)) void ctl_beginio(struct BMHDDev *d, struct IOStdReq *io)
 {
     volatile struct bmhd_shared *m = d->mb;
     LONG err = 0;
@@ -1851,12 +1857,9 @@ static const UWORD cmds[] = {
     NSCMD_DEVICEQUERY, NSCMD_TD_READ64, NSCMD_TD_WRITE64, NSCMD_TD_SEEK64, NSCMD_TD_FORMAT64, 0
 };
 
-void dev_beginio(struct BMHDDev *d, struct IOStdReq *io)
+static __attribute__((noinline)) void unit_do(struct BMHDDev *d, struct IOStdReq *io)
 {
-    struct BMUnit *un = io->io_Unit;
-    ULONG u = un->num;
-    if (u == BMHD_CTL_UNIT) { ctl_beginio(d, io); return; }
-    if (u == BMHD_CD_UNIT) { cd_beginio(d, io); return; }
+    ULONG u = ((struct BMUnit *)io->io_Unit)->num;
     volatile struct bmhd_unit *ui = &d->mb->unit_info[u];
     LONG err = 0;
     io->io_Error = 0;
@@ -1941,4 +1944,65 @@ void dev_beginio(struct BMHDDev *d, struct IOStdReq *io)
     io->io_Error = (BYTE)err;
     if (io->io_Command == TD_ADDCHANGEINT && !err) return;
     if (!(io->io_Flags & IOF_QUICK)) ReplyMsg(io);
+}
+
+/* ---- the hard disks' task ------------------------------------------------
+   Requests to a hard disk are done by a task of our own, not on the caller's
+   stack. Kickstart's FastFileSystem runs every packet on a small stack of its
+   own (512 bytes, fixed in the ROM) and reads the bitmap from the deepest
+   point of creating a file. A whole transfer there plus one task switch ran
+   over the end: "Software Failure, DH0, 80000004" when a file was written to
+   a disk with many full bitmap blocks in a row. */
+#define HD_STACK 4096
+#define HD_PRI   10                                      /* as the file systems, which did this before */
+#define HD_SIG   31
+
+static void hd_task(void)
+{
+    struct BMHDDev *d = ((struct Task *)FindTask(0))->tc_UserData;
+    for (;;) {
+        struct IOStdReq *io;
+        WaitPort(&d->hd_port);
+        while ((io = GetMsg(&d->hd_port))) unit_do(d, io);
+    }
+}
+
+static void new_list(struct List *l)
+{
+    l->lh_Head = (struct Node *)&l->lh_Tail;
+    l->lh_Tail = 0;
+    l->lh_TailPred = (struct Node *)&l->lh_Head;
+}
+
+static void hd_start(struct BMHDDev *d)
+{
+    struct Task *t = &d->hd_tc;
+    UBYTE *stack = AllocMem(HD_STACK, MEMF_PUBLIC | MEMF_CLEAR);
+    if (!stack) return;                                  /* then as before, on the caller's stack */
+    t->tc_Node.ln_Type = NT_TASK;
+    t->tc_Node.ln_Pri = HD_PRI;
+    t->tc_Node.ln_Name = NAME;
+    t->tc_SPLower = stack;
+    t->tc_SPUpper = t->tc_SPReg = stack + HD_STACK;
+    t->tc_UserData = d;
+    new_list(&t->tc_MemEntry);
+    d->hd_port.mp_Node.ln_Type = NT_MSGPORT;
+    d->hd_port.mp_SigBit = HD_SIG;
+    new_list(&d->hd_port.mp_MsgList);
+    d->hd_port.mp_SigTask = t;
+    AddTask(t, hd_task);
+}
+
+/* runs on the caller's stack: keep it small */
+void dev_beginio(struct BMHDDev *d, struct IOStdReq *io)
+{
+    ULONG u = ((struct BMUnit *)io->io_Unit)->num;
+    if (u == BMHD_CTL_UNIT) { ctl_beginio(d, io); return; }
+    if (u == BMHD_CD_UNIT) { cd_beginio(d, io); return; }
+    if (d->hd_port.mp_SigTask && !(d->mb->unit_info[u].flags & BMHD_UF_FOLDER)) {
+        io->io_Flags &= (UBYTE)~IOF_QUICK;
+        PutMsg(&d->hd_port, io);
+        return;
+    }
+    unit_do(d, io);
 }
